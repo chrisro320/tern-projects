@@ -1132,21 +1132,23 @@ local function confirm_delete(s: any, chat: any)
 	end)
 end
 -- The name lives in Projects only; a blank name brings back the harness's own title.
+-- The reset sits under the original name it brings back, so the footer keeps only Cancel and Rename.
 local function open_rename(s: any, chat: any)
 	cancel_flow(s)
-	local buttons = {{id = "cancel", label = "Cancel"}}
-	if chat.original_title then table.insert(buttons, {id = "rename-reset", label = "Use original name"}) end
-	table.insert(buttons, {id = "rename-save", label = "Rename", variant = "primary"})
+	local buttons = {{id = "cancel", label = "Cancel"}, {id = "rename-save", label = "Rename", variant = "primary"}}
+	if chat.original_title then table.insert(buttons, 1, {id = "rename-reset", label = "Use original name", inline = true}) end
 	s.confirm = {kind = "rename", title = "Rename chat", body = {}, buttons = buttons, focus = #buttons, chat = chat, field = tf.new(chat.title or ""), selected_all = true}
 	s.cx:render(); s.cx:frame({{"focus", RENAME_FIELD}})
 end
-local function rename_body(conf: any): {any}
+local function rename_body(conf: any, inline: {any}): {any}
 	local chat = conf.chat
 	local tool = fmt.agent_label(chat.agent or "")
-	return {
+	local body = {
 		ui.node("input", {key = "name", text = conf.field.text, cursor = tf.utf16(conf.field), anchor = if conf.selected_all then 0 else nil, placeholder = chat.original_title or "Chat name", aria = "Chat name", role = "tern-projects.field"}),
 		c.note(if chat.original_title then "Original name: " .. chat.original_title .. ". Only Projects shows the new name." else "Only Projects shows this name; " .. tool .. " keeps its own title.", "muted"),
 	}
+	if #inline > 0 then table.insert(body, ui.el("div", {key = "reset", class = "tp-row"}, inline)) end
+	return body
 end
 
 -- Row activation ---------------------------------------------------------------------------
@@ -2043,17 +2045,17 @@ end
 local function confirm_view(s: any): any
 	local conf = s.confirm
 	local busy = s.busy and conf.kind ~= "update" and conf.kind ~= "auto-install"
-	local buttons = {}
+	-- Cancel at the footer's far left, the actions at its right; inline buttons stay in the body.
+	local cancel, actions, inline = {}, {}, {}
 	for i, b in conf.buttons do
-		if i == 2 then table.insert(buttons, c.grow()) end
-		table.insert(buttons, c.button(if busy then (if b.id == "cancel" then "Hide" else s.busy_label or "Working…") else b.label, "confirm=" .. b.id, {key = b.id, variant = if b.id == "cancel" then "ghost" else b.variant, focused = conf.focus == i, disabled = b.disabled or (busy and b.id ~= "cancel")}))
+		table.insert(if b.inline then inline elseif b.id == "cancel" then cancel else actions, c.button(if busy then (if b.id == "cancel" then "Hide" else s.busy_label or "Working…") else b.label, "confirm=" .. b.id, {key = b.id, variant = if b.id == "cancel" then "ghost" else b.variant, size = if b.inline then "sm" else nil, focused = conf.focus == i, disabled = b.disabled or (busy and b.id ~= "cancel")}))
 	end
-	local body = if conf.field then rename_body(conf) else table.clone(conf.body)
+	local body = if conf.field then rename_body(conf, inline) else table.clone(conf.body)
 	if busy then table.insert(body, ui.el("div", {class = "tp-loading"}, {ui.node("spinner", {style = "ring"}), ui.el("span", {text = (s.busy_label or "Working…") .. " You can hide this dialog; the change will continue."})})) end
 	if conf.error then table.insert(body, c.banner("op-error", "error", "warn", conf.error)) end
 	return ui.node("overlay", {key = "confirm:" .. conf.kind, modal = true, size = "sm", head = conf.title, role = "tern-projects.dialog"}, {
 		ui.el("div", {key = "body", class = "tp-form"}, body),
-		c.footer(buttons),
+		c.footer(actions, cancel),
 	})
 end
 local function menu_view(s: any): any
@@ -2418,6 +2420,9 @@ local panel: BlockDef<any> = {
 local handle_key, handle_event = panel.key, panel.event
 panel.key = function(s, k, cx)
 	local handled = handle_key(s, k, cx)
+	local copy, paste = input.take_clipboard()
+	if copy then cx:copy(copy) end
+	if paste then cx:open("tern-projects://paste?") end
 	follow_preview(s)
 	return handled
 end

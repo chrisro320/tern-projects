@@ -199,9 +199,9 @@ function editor.view(d: any, busy: boolean): any
 	if d.error then table.insert(body, c.banner("editor-error", "error", "warn", d.error)) end
 	local save_label = if d.id then "Save changes" else "Create project"
 	local footer = c.footer({
-		c.button("Cancel", act("cancel"), {variant = "ghost", focused = f == "cancel", disabled = busy}),
-		c.grow(),
 		c.button(if busy then "Saving…" else save_label, act("save"), {variant = "primary", focused = f == "save", disabled = busy or not editor.valid(d), title = if editor.valid(d) then "⌘⏎" else "Add a name and at least one folder"}),
+	}, {
+		c.button("Cancel", act("cancel"), {variant = "ghost", focused = f == "cancel", disabled = busy}),
 	})
 	return ui.node("overlay", {key = "editor", modal = true, size = "md", head = if d.id then "Edit project" else "Create project", role = "tern-projects.dialog"}, {
 		ui.el("div", {key = "form", class = "tp-form"}, body),

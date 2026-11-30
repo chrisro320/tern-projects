@@ -2,11 +2,26 @@
 local tf = require("./textfield")
 local input = {}
 
+-- Blocks get Tern's Paste only from its own chord (⇧⌃V off macOS), and Tern copies only a selection made
+-- in the field, not the panel's select-all. `key` leaves the rest here for the block's key handler.
+local clipboard: {copy: string?, paste: boolean?} = {}
+
 function input.key(field: tf.Field, selected_all: boolean, k: Key, os: string): (boolean, boolean)
 	local name = k.name
-	if name == "a" and (if os == "macos" then k.meta else k.ctrl) then
+	local primary = if os == "macos" then k.meta else k.ctrl
+	if name == "a" and primary then
 		field.cur = #field.text
 		return true, field.text ~= ""
+	end
+	if name == "v" and primary then
+		clipboard.paste = true
+		return true, selected_all
+	end
+	if (name == "c" or name == "x") and primary and selected_all then
+		clipboard.copy = field.text
+		if name == "c" then return true, true end
+		tf.set(field, "")
+		return true, false
 	end
 	if selected_all and (name == "left" or name == "right" or name == "home" or name == "end") then
 		field.cur = (name == "left" or name == "home") and 0 or #field.text
@@ -29,6 +44,13 @@ function input.key(field: tf.Field, selected_all: boolean, k: Key, os: string): 
 	end
 	local handled = tf.key(field, k, false)
 	return handled, if handled then false else selected_all
+end
+
+-- What the last key left for the clipboard: text to copy, and whether to ask Tern to paste.
+function input.take_clipboard(): (string?, boolean)
+	local copy, paste = clipboard.copy, clipboard.paste == true
+	clipboard.copy, clipboard.paste = nil, nil
+	return copy, paste
 end
 
 -- Offsets are UTF-16, whereas textfield cursors are UTF-8 byte offsets.

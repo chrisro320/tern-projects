@@ -297,10 +297,10 @@ end
 -- Host-generated commands must execute only on the originating local window.
 tern.route.link(function(link: any, cx: SessionContext)
 	local route, q = string.match(link.url, "^tern%-projects://([a-z]+)%?(.*)$")
-	if route ~= "resume" and route ~= "launch" and route ~= "shortcuts" and route ~= "keyboard" and route ~= "keyconfig" then return nil end
+	if route ~= "resume" and route ~= "launch" and route ~= "shortcuts" and route ~= "keyboard" and route ~= "keyconfig" and route ~= "paste" then return nil end
 	if link.pane == nil then return { handled = true } end
 	local origin = find_pane(cx, link.pane)
-	if route == "shortcuts" or route == "keyboard" or route == "keyconfig" then
+	if route == "shortcuts" or route == "keyboard" or route == "keyconfig" or route == "paste" then
 		if origin == nil or origin.block ~= KIND or cx.session:focused() ~= link.pane then
 			return { handled = true }
 		end
@@ -308,6 +308,9 @@ tern.route.link(function(link: any, cx: SessionContext)
 			publish_shortcuts(cx, link.pane)
 		elseif route == "keyconfig" then
 			cx:command("open_config")
+		elseif route == "paste" then
+			-- Tern pastes into the focused panel as a `paste` key, which its text field takes.
+			cx:action("paste")
 		else
 			cx:command("preferences")
 			cx:toast("info", "Customize Projects shortcuts", "Choose Keyboard and search for Projects.")

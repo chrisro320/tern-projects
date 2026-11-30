@@ -77,9 +77,9 @@ local function flush()
         settle()
     end
 end
-local opened, runs = {}, {}
+local opened, runs, copied = {}, {}, {}
 modules.cli.run = function(args, _, cb) table.insert(runs, args); if cb then cb({}) end end
-local cx = {pane = 1, render = function() end, frame = function() end, toast = function() end, open = function(_, url) table.insert(opened, url) end, copy = function() end}
+local cx = {pane = 1, render = function() end, frame = function() end, toast = function() end, open = function(_, url) table.insert(opened, url) end, copy = function(_, text) table.insert(copied, text) end}
 local function action(s, act, value)
     panel.event(s, {ev = "action", act = act, value = value}, cx)
 end
@@ -292,10 +292,23 @@ scoped_recent = {{uid = "name-1", agent = "omp", title = "New name", original_ti
 action(naming, "reload"); flush()
 naming.sel = "recent:name-1"
 action(naming, "rename…", modules.fmt.pct("recent:name-1"))
-check(naming.confirm and naming.confirm.buttons[2].id == "rename-reset", "a renamed chat offers Use original name")
+local reset = false
+for _, b in naming.confirm.buttons do reset = reset or b.id == "rename-reset" end
+check(reset, "a renamed chat offers Use original name")
 key(naming, {name = "enter"})
 check(naming.confirm == nil and renames() == "name-1=New name", "saving the same name sends nothing")
 key(naming, {name = "f2"})
+-- ⌃C and ⌃X take the selected name; ⌃V asks Tern to paste, which comes back as a paste key.
+table.clear(opened)
+key(naming, {name = "c", ctrl = true})
+check(copied[#copied] == "New name" and naming.confirm.field.text == "New name", "⌃C copies the selected name")
+key(naming, {name = "v", ctrl = true})
+check(table.find(opened, "tern-projects://paste?") ~= nil and naming.confirm.field.text == "New name", "⌃V asks Tern to paste")
+key(naming, {name = "paste", text = "Pasted"})
+check(naming.confirm.field.text == "Pasted", "the paste replaces the selected name")
+key(naming, {name = "a", ctrl = true})
+key(naming, {name = "x", ctrl = true})
+check(copied[#copied] == "Pasted" and naming.confirm.field.text == "", "⌃X cuts the selected name")
 action(naming, "confirm", "rename-reset")
 flush()
 check(renames() == "name-1=New name,name-1=", "Use original name clears the name")

@@ -59,6 +59,8 @@ local function answer(job)
     if p.op == "snapshot" then
         if snapshot_error then job.cb(nil, snapshot_error); return end
         job.cb({projects = projects, settings = {}, pinned = {}, recent = if p.recent_cwd then table.clone(scoped_recent) else table.clone(global_recent)}, nil)
+    elseif p.op == "chat-rename" then
+        job.cb({ok = true, title = if p.title ~= "" then p.title else nil}, nil)
     else
         job.cb({}, nil)
     end
@@ -260,6 +262,43 @@ action(changes, "unpin", "recent:keep-1")
 fire(earlier)
 check(changes.busy and not busy_banner(changes), "an earlier change's delay never shows the banner for the next change early")
 flush()
+-- F2 renames the selected chat: typing replaces the selected name, Enter saves it trimmed.
+local function key(s, k) return panel.key(s, k, cx) end
+local function renames()
+    local out = {}
+    for _, call in calls do if call.op == "chat-rename" then table.insert(out, call.uid .. "=" .. call.title) end end
+    return table.concat(out, ",")
+end
+scoped_recent = {{uid = "name-1", agent = "omp", title = "Harness title"}}
+local naming = start({recents = "folder"})
+flush()
+naming.sel = "recent:name-1"
+key(naming, {name = "f2"})
+check(naming.confirm and naming.confirm.kind == "rename" and naming.confirm.field.text == "Harness title", "F2 opens Rename with the chat's name")
+check(#naming.confirm.buttons == 2, "a chat without a name of its own offers no original-name button")
+key(naming, {name = "escape"})
+check(naming.confirm == nil and renames() == "", "Esc closes Rename without saving")
+key(naming, {name = "f2"})
+key(naming, {name = "x", text = "  New"})
+key(naming, {name = "space", text = " "})
+key(naming, {name = "n", text = "name "})
+check(naming.confirm.field.text == "  New name ", "typing replaces the selected name")
+key(naming, {name = "enter"})
+flush()
+check(renames() == "name-1=New name", "Enter saves the trimmed name")
+check(naming.confirm == nil, "the dialog closes once the name is saved")
+-- A renamed chat can go back to its harness title; an unchanged name sends nothing.
+scoped_recent = {{uid = "name-1", agent = "omp", title = "New name", original_title = "Harness title"}}
+action(naming, "reload"); flush()
+naming.sel = "recent:name-1"
+action(naming, "rename…", modules.fmt.pct("recent:name-1"))
+check(naming.confirm and naming.confirm.buttons[2].id == "rename-reset", "a renamed chat offers Use original name")
+key(naming, {name = "enter"})
+check(naming.confirm == nil and renames() == "name-1=New name", "saving the same name sends nothing")
+key(naming, {name = "f2"})
+action(naming, "confirm", "rename-reset")
+flush()
+check(renames() == "name-1=New name,name-1=", "Use original name clears the name")
 print("Recents scope and chat changes: " .. tostring(assertions) .. " assertions passed (no model or network)")
 '''
     names = ("textfield", "fmt", "input", "ui", "project-editor", "picker", "resume", "chat-launch", "workspaces", "panel")

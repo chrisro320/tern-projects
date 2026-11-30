@@ -527,6 +527,17 @@ fn malformed_legacy_library_is_not_migrated_or_overwritten() {
     assert_eq!(conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE name='project_pins'", [],
         |r| r.get::<_, i64>(0)).unwrap(), 0);
+    // A pin-era fork library whose settings fail validation does not gain the title table.
+    let pinned = temp.path().join("pinned");
+    std::fs::create_dir_all(&pinned).unwrap();
+    let snapshot = json!({"op":"snapshot","view":"mine","per":25,"recent":15});
+    library(&pinned.join("index.sqlite"), &home, snapshot.clone());
+    let conn = rusqlite::Connection::open(pinned.join("library.sqlite")).unwrap();
+    conn.execute_batch("DROP TABLE chat_titles; INSERT INTO settings VALUES('icon_style','\"neon\"');").unwrap();
+    assert!(fails(&pinned.join("index.sqlite"), &home, snapshot).contains("malformed icon_style setting"));
+    assert_eq!(conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE name='chat_titles'", [],
+        |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
 
 #[test]
@@ -916,6 +927,65 @@ fn project_pins_lead_their_project_folder_and_this_folder_but_never_pinned() {
     assert_eq!(scoped_recents(&db, &home, Some(&app))[0], "omp:app29", "unpinning restores recency");
     // Upstream builds open only libraries at their own schema version.
     let conn = rusqlite::Connection::open(temp.path().join("library.sqlite")).unwrap();
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, 3);
+}
+
+#[test]
+fn renamed_chats_show_their_name_everywhere_and_stay_searchable() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let db = temp.path().join("index.sqlite");
+    let app = home.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    seed(&home, "first", &app, 100);
+    seed(&home, "second", &app, 200);
+    run(&db, &home, &["index"]);
+    let id = create(&db, &home, "App", json!([app]));
+    // A fork library from before renaming gains the table on its next open.
+    let conn = rusqlite::Connection::open(temp.path().join("library.sqlite")).unwrap();
+    conn.execute_batch("DROP TABLE chat_titles").unwrap();
+    let rename = |title: &str| {
+        library(&db, &home, json!({"op":"chat-rename","uid":"omp:first","title":title}));
+    };
+    let search = |q: &str, sort: &str| -> Vec<String> {
+        run(&db, &home, &["query", "--q", q, "--sort", sort])["sessions"]
+            .as_array().unwrap().iter()
+            .map(|s| s["uid"].as_str().unwrap().to_owned()).collect()
+    };
+    let chat = |list: &Value, uid: &str| -> Value {
+        list.as_array().unwrap().iter().find(|s| s["uid"] == uid).unwrap().clone()
+    };
+    rename("  Rename\n  Ünïcode   Needle  ");
+    library(&db, &home, json!({"op":"chat-update","uid":"omp:first","pinned":true}));
+    let named = "Rename Ünïcode Needle";
+    let original = "shared searchable needle";
+    let mine = snapshot(&db, &home);
+    let renamed = chat(&project(&mine, &id)["sessions"], "omp:first");
+    assert_eq!(renamed["title"], named);
+    assert_eq!(renamed["original_title"], original);
+    assert!(chat(&project(&mine, &id)["sessions"], "omp:second").get("original_title").is_none());
+    assert_eq!(chat(&mine["pinned"], "omp:first")["title"], named);
+    assert_eq!(chat(&mine["recent"], "omp:first")["title"], named);
+    let discovered = library(&db, &home, json!({"op":"snapshot","view":"discovered","per":25,"recent":15}));
+    assert_eq!(chat(&discovered["projects"][0]["sessions"], "omp:first")["title"], named);
+    let preview = library(&db, &home, json!({"op":"transcript","uid":"omp:first"}));
+    assert_eq!(preview["title"], named);
+    assert_eq!(search("ünïcode", "updated"), ["omp:first"], "the name is searchable, ignoring case");
+    assert_eq!(search("shared", "updated"), ["omp:second", "omp:first"], "the harness title stays searchable");
+    assert_eq!(search("needle", "relevance")[0], "omp:first", "a match in the name leads Best match");
+    run(&db, &home, &["index"]);
+    assert_eq!(chat(&snapshot(&db, &home)["recent"], "omp:first")["title"], named, "reindexing keeps the name");
+    rename(&"x".repeat(200));
+    let long = chat(&snapshot(&db, &home)["recent"], "omp:first")["title"].as_str().unwrap().to_owned();
+    assert_eq!(long.chars().count(), 120);
+    assert!(long.ends_with('…'));
+    rename("   ");
+    let restored = chat(&snapshot(&db, &home)["recent"], "omp:first");
+    assert_eq!(restored["title"], original, "a blank name restores the harness title");
+    assert!(restored.get("original_title").is_none());
+    assert!(search("ünïcode", "updated").is_empty());
+    // Upstream builds open only libraries at their own schema version.
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, 3);
 }

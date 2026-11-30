@@ -16,6 +16,7 @@ local workspaces = require("../lib/workspaces")
 local PAGE = 150 -- rendered list rows; Tern virtualizes (and unwires row actions) past 200
 local SEARCH_PAGE = 50
 local NAME_FIELD = "layer.editor.form.name"
+local RENAME_FIELD = "layer.confirm:rename.body.name"
 local SEARCH_FIELD = "main.searchbox.query"
 local NULL = (tern.json :: any).null
 local LAUNCH_CLAIM_LIFETIME = 10 -- seconds; window.luau rejects claims outside the same bound
@@ -992,7 +993,7 @@ local function menu_entries(s: any, key: string): {string}
 	local row = s.rows[key]
 	if not row then return {} end
 	if row.kind == "session" then
-		local ids = {"resume", "copy-resume-command", "copy-chat-id", "-", if row.ref.pinned then "unpin" else "pin", if row.ref.project_pinned then "unpin-from-project" else "pin-in-project", "move-to-project…", if row.ref.archived then "restore" else "archive", "-", if s.mode == "search" then "search-options" else "panel-options", "-", "delete-permanently…"}
+		local ids = {"resume", "copy-resume-command", "copy-chat-id", "-", "rename…", if row.ref.pinned then "unpin" else "pin", if row.ref.project_pinned then "unpin-from-project" else "pin-in-project", "move-to-project…", if row.ref.archived then "restore" else "archive", "-", if s.mode == "search" then "search-options" else "panel-options", "-", "delete-permanently…"}
 		if previewable(row.ref) then table.insert(ids, 2, "preview") end
 		return ids
 	elseif row.kind == "project" then
@@ -1016,6 +1017,7 @@ local MENU_META: {[string]: any} = {
 	["preview"] = {label = "Preview", icon = "eye"},
 	["copy-resume-command"] = {label = "Copy resume command", icon = "copy", hint = {"ctrl", "y"}},
 	["copy-chat-id"] = {label = "Copy chat ID", icon = "hash"},
+	["rename…"] = {label = "Rename…", icon = "tag", hint = {"f2"}},
 	["pin"] = {label = "Pin", icon = "pin"},
 	["unpin"] = {label = "Unpin", icon = "pin"},
 	["pin-in-project"] = {label = "Pin in project", icon = "pin"},
@@ -1126,6 +1128,23 @@ local function confirm_delete(s: any, chat: any)
 		if s.confirm ~= conf then return end
 		conf.body = {header(), c.banner("preview-error", "error", "warn", fmt.error(err))}
 	end)
+end
+-- The name lives in Projects only; a blank name brings back the harness's own title.
+local function open_rename(s: any, chat: any)
+	cancel_flow(s)
+	local buttons = {{id = "cancel", label = "Cancel"}}
+	if chat.original_title then table.insert(buttons, {id = "rename-reset", label = "Use original name"}) end
+	table.insert(buttons, {id = "rename-save", label = "Rename", variant = "primary"})
+	s.confirm = {kind = "rename", title = "Rename chat", body = {}, buttons = buttons, focus = #buttons, chat = chat, field = tf.new(chat.title or ""), selected_all = true}
+	s.cx:render(); s.cx:frame({{"focus", RENAME_FIELD}})
+end
+local function rename_body(conf: any): {any}
+	local chat = conf.chat
+	local tool = fmt.agent_label(chat.agent or "")
+	return {
+		ui.node("input", {key = "name", text = conf.field.text, cursor = tf.utf16(conf.field), anchor = if conf.selected_all then 0 else nil, placeholder = chat.original_title or "Chat name", aria = "Chat name", role = "tern-projects.field"}),
+		c.note(if chat.original_title then "Original name: " .. chat.original_title .. ". Only Projects shows the new name." else "Only Projects shows this name; " .. tool .. " keeps its own title.", "muted"),
+	}
 end
 
 -- Row activation ---------------------------------------------------------------------------
@@ -1389,6 +1408,19 @@ local function confirm_action(s: any, id: string)
 	elseif id == "archive-instead" then
 		local chat = conf.chat
 		if chat then mutate(s, {op = "chat-update", uid = chat.uid, archived = true}, function() s.confirm = nil; toast(s, "success", "Archived", "Restore it from Settings → Archived chats.") end) end
+	elseif id == "rename-save" or id == "rename-reset" then
+		local chat = conf.chat
+		-- Spaces collapse as the backend stores them, so an unchanged name is recognized.
+		local title = if id == "rename-reset" then "" else (string.gsub(string.match(conf.field.text, "^%s*(.-)%s*$") or "", "%s+", " "))
+		-- Nothing to change: the same name, or no name on a chat that never had one.
+		if id == "rename-save" and (title == chat.title or (title == "" and not chat.original_title)) then cancel_flow(s); return end
+		mutate(s, {op = "chat-rename", uid = chat.uid, title = title}, function(data)
+			if s.confirm == conf then s.confirm = nil end
+			local named = if type(data) == "table" and type(data.title) == "string" then data.title else nil
+			-- Fetch again: a transcript answer already in flight still carries the old title.
+			if s.preview and s.preview.want == chat.uid then s.preview.title = named or chat.original_title or chat.title; load_preview(s, chat) end
+			toast(s, "success", if named then "Renamed" else "Original name restored", named)
+		end)
 	end
 end
 local function chat_action(s: any, act: string, chat: any)
@@ -1396,6 +1428,7 @@ local function chat_action(s: any, act: string, chat: any)
 	elseif act == "preview" then toggle_preview(s, chat)
 	elseif act == "copy-resume-command" then copy(s, chat.resume and chat.resume.command or "", "resume command")
 	elseif act == "copy-chat-id" then copy(s, chat.id or chat.uid, "chat ID")
+	elseif act == "rename…" then open_rename(s, chat)
 	elseif act == "pin" or act == "unpin" then
 		mutate(s, {op = "chat-update", uid = chat.uid, pinned = act == "pin"}, function() toast(s, "success", if act == "pin" then "Pinned" else "Unpinned") end)
 	elseif act == "pin-in-project" or act == "unpin-from-project" then
@@ -1521,7 +1554,7 @@ action = function(s: any, act: string, value: string?)
 		end
 	elseif act == "archived" then s.settings_focus = "archived"; archived_picker(s)
 	elseif act == "ignored" then s.settings_focus = "ignored"; ignored_picker(s)
-	elseif act == "resume" or act == "preview" or act == "copy-resume-command" or act == "copy-chat-id" then
+	elseif act == "resume" or act == "preview" or act == "copy-resume-command" or act == "copy-chat-id" or act == "rename…" then
 		-- Native menus name the clicked row; the dock and shortcuts act on the selection.
 		local key = if value then fmt.unpct(value) else (s.sel or "")
 		-- A preview follows the selection, so previewing a clicked row selects it.
@@ -1599,6 +1632,18 @@ end
 local function confirm_key(s: any, k: Key): boolean
 	local conf = s.confirm
 	local n = #conf.buttons
+	if conf.field then
+		-- Text keys edit the name; Tab picks the button Enter presses.
+		if k.name == "escape" then confirm_action(s, "cancel")
+		elseif k.name == "enter" then confirm_action(s, conf.buttons[conf.focus].id)
+		elseif k.name == "tab" then conf.focus = (conf.focus - 1 + (if k.shift then -1 else 1)) % n + 1
+		else
+			local handled, all = input.key(conf.field, conf.selected_all, k, tern.runtime.os)
+			conf.selected_all = all
+			return handled
+		end
+		return true
+	end
 	if k.name == "escape" then confirm_action(s, "cancel")
 	elseif k.name == "tab" or k.name == "left" or k.name == "right" then
 		local dir = if k.name == "left" or (k.name == "tab" and k.shift) then -1 else 1
@@ -1991,7 +2036,7 @@ local function confirm_view(s: any): any
 		if i == 2 then table.insert(buttons, c.grow()) end
 		table.insert(buttons, c.button(if busy then (if b.id == "cancel" then "Hide" else s.busy_label or "Working…") else b.label, "confirm=" .. b.id, {key = b.id, variant = if b.id == "cancel" then "ghost" else b.variant, focused = conf.focus == i, disabled = b.disabled or (busy and b.id ~= "cancel")}))
 	end
-	local body = table.clone(conf.body)
+	local body = if conf.field then rename_body(conf) else table.clone(conf.body)
 	if busy then table.insert(body, ui.el("div", {class = "tp-loading"}, {ui.node("spinner", {style = "ring"}), ui.el("span", {text = (s.busy_label or "Working…") .. " You can hide this dialog; the change will continue."})})) end
 	if conf.error then table.insert(body, c.banner("op-error", "error", "warn", conf.error)) end
 	return ui.node("overlay", {key = "confirm:" .. conf.kind, modal = true, size = "sm", head = conf.title, role = "tern-projects.dialog"}, {
@@ -2231,6 +2276,7 @@ local panel: BlockDef<any> = {
 		end
 		if s.mode == "settings" then return settings_key(s, k) end
 		if name == "f10" and k.shift then open_menu(s, nil); return true end
+		if name == "f2" then action(s, "rename…", nil); return true end
 		if name == "up" or name == "down" then nav(s, if name == "up" then -1 else 1); return true end
 		if name == "page_up" or name == "page_down" then for _ = 1, 10 do nav(s, if name == "page_up" then -1 else 1); if s.loading then break end end; return true end
 		if name == "enter" then activate(s, s.sel); return true end
@@ -2290,6 +2336,7 @@ local panel: BlockDef<any> = {
 				if name == "focus" then s.editor.focus = "name" end
 				if s.editor.focus ~= "name" then return end
 				field = s.editor.name
+			elseif s.confirm and s.confirm.field and id == RENAME_FIELD then field = s.confirm.field
 			elseif not s.editor and not s.picker and not s.confirm and not s.menu and s.mode == "search" and id == SEARCH_FIELD then field = s.query end
 			if not field then return end
 			if name == "focus" then cx:frame({{"focus", id}})
@@ -2299,6 +2346,7 @@ local panel: BlockDef<any> = {
 					if field == s.query then
 						s.query_all = false
 						if before ~= field.text then search_changed(s) end
+					elseif s.confirm and field == s.confirm.field then s.confirm.selected_all = false
 					else s.editor.selected_all = false; s.editor.name_touched = true end
 				end
 			end

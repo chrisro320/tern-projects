@@ -315,6 +315,7 @@ fn run_library(db_path: &Path, home: &Path) -> Result<serde_json::Value> {
         Request::ChatUpdate { uid, pinned, archived, assignment, project_pinned } => {
             library::Library::open(db_path)?.update_chat(&uid, pinned, archived, assignment, project_pinned)
         }
+        Request::ChatRename { uid, title } => library::Library::open(db_path)?.rename_chat(&uid, &title),
         Request::Archived { limit, offset } => sessions::archived(db_path, &home_str, limit, offset),
         Request::SettingsUpdate { default_harness, icon_style } => {
             library::Library::open(db_path)?.update_settings(default_harness, icon_style)

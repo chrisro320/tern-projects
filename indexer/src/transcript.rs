@@ -650,6 +650,7 @@ pub fn preview(db_path: &Path, home: &Path, uid: &str) -> Result<Value> {
         })
         .optional()?
         .context("Chat not found. Refresh the index and try again.")?;
+    let title = crate::library::Library::open(db_path)?.chat_title(uid)?.unwrap_or(title);
     let (label, root) = match agent.as_str() {
         "omp" => ("OMP", home.join(".omp/agent/sessions")),
         "claude" => ("Claude Code", home.join(".claude/projects")),

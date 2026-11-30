@@ -80,6 +80,9 @@ pub struct SessionJson {
     /// When it was pinned in its project or folder; orders those pins, newest first.
     #[serde(skip)]
     pub project_pinned_ms: Option<i64>,
+    /// The harness's own title when the chat has a name in Projects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_title: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, Serialize)]

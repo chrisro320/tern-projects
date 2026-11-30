@@ -7,10 +7,14 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-/// Fork-only: chats pinned inside their project or folder. A table of its own leaves the
-/// library at upstream's schema version, so upstream builds still open it and ignore pins.
-const PROJECT_PINS: &str =
-    "CREATE TABLE IF NOT EXISTS project_pins(uid TEXT PRIMARY KEY,pinned_ms INTEGER NOT NULL);";
+/// Fork-only: chats pinned inside their project or folder, and names given to chats in Projects.
+/// Tables of their own leave the library at upstream's schema version, so upstream builds still
+/// open it and ignore them.
+const FORK_TABLES: &str =
+    "CREATE TABLE IF NOT EXISTS project_pins(uid TEXT PRIMARY KEY,pinned_ms INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS chat_titles(uid TEXT PRIMARY KEY,title TEXT NOT NULL);";
+/// Longest name kept, matching the titles adapters index.
+const TITLE_CHARS: usize = 120;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
@@ -41,6 +45,11 @@ pub enum Request {
         assignment: Option<Assignment>,
         /// Pins the chat inside its project or folder, never in the global Pinned list.
         project_pinned: Option<bool>,
+    },
+    /// An empty title restores the harness's own title.
+    ChatRename {
+        uid: String,
+        title: String,
     },
     Archived {
         limit: i64,
@@ -165,7 +174,7 @@ impl Library {
                     "unsupported library schema version {version}; library was not overwritten"
                 );
             }
-            tx.execute_batch(PROJECT_PINS)?;
+            tx.execute_batch(FORK_TABLES)?;
             if version < 2 {
                 validate_library(&tx)?;
                 tx.execute_batch(
@@ -193,15 +202,15 @@ impl Library {
                 version == 3,
                 "unsupported library schema version {version}; library was not overwritten"
             );
-            let pins: i64 = conn.query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='project_pins'",
+            let fork_tables: i64 = conn.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('project_pins','chat_titles')",
                 [],
                 |r| r.get(0),
             )?;
-            if pins == 0 {
+            if fork_tables < 2 {
                 // A library that fails validation is left exactly as it was.
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                tx.execute_batch(PROJECT_PINS)?;
+                tx.execute_batch(FORK_TABLES)?;
                 validate_library(&tx)?;
                 tx.commit()?;
             } else {
@@ -209,9 +218,7 @@ impl Library {
             }
         }
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        let lib = Self { conn };
-        lib.settings()?;
-        Ok(lib)
+        Ok(Self { conn })
     }
     pub fn projects(&self) -> Result<Vec<Project>> {
         let mut stmt = self
@@ -250,24 +257,7 @@ impl Library {
             .context("project no longer exists")
     }
     pub fn settings(&self) -> Result<Value> {
-        let get = |key: &str| -> Result<Option<Value>> {
-            let raw: Option<String> = self
-                .conn
-                .query_row("SELECT value FROM settings WHERE key=?", [key], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            raw.map(|s| serde_json::from_str(&s).context("malformed library setting"))
-                .transpose()
-        };
-        let default = get("default_harness")?.unwrap_or(Value::Null);
-        validate_harness(&default)?;
-        let style = get("icon_style")?.unwrap_or(json!("color"));
-        anyhow::ensure!(
-            style == "color" || style == "monochrome",
-            "malformed icon_style setting"
-        );
-        Ok(json!({"default_harness":default,"icon_style":style}))
+        read_settings(&self.conn)
     }
     pub fn save_project(
         &mut self,
@@ -458,6 +448,27 @@ impl Library {
         tx.commit()?;
         Ok(json!({"ok":true}))
     }
+    /// Stores `title` as the chat's name in Projects; a blank title clears it. Returns the
+    /// name as stored, or null when the harness title applies again.
+    pub fn rename_chat(&self, uid: &str, title: &str) -> Result<Value> {
+        anyhow::ensure!(!uid.is_empty(), "missing chat UID");
+        let title = crate::text::one_line(title, TITLE_CHARS);
+        if title.is_empty() {
+            self.conn.execute("DELETE FROM chat_titles WHERE uid=?", [uid])?;
+            return Ok(json!({"ok":true,"title":null}));
+        }
+        self.conn.execute(
+            "INSERT INTO chat_titles(uid,title) VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET title=excluded.title",
+            params![uid, title],
+        )?;
+        Ok(json!({"ok":true,"title":title}))
+    }
+    pub fn chat_title(&self, uid: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT title FROM chat_titles WHERE uid=?", [uid], |r| r.get(0))
+            .optional()?)
+    }
     pub fn update_settings(
         &mut self,
         default: Patch<Value>,
@@ -526,11 +537,31 @@ impl Library {
     }
 }
 
+// Settings are checked here too, so a library they reject gains no fork table either.
 fn validate_library(conn: &Connection) -> Result<()> {
     validate_schema(conn)?;
     let malformed: i64 = conn.query_row("SELECT count(*) FROM chat_state WHERE assignment NOT IN ('automatic','project','none') OR (assignment='project' AND project_id IS NULL) OR (assignment!='project' AND project_id IS NOT NULL)", [], |r| r.get(0))?;
     anyhow::ensure!(malformed == 0, "malformed library chat assignments");
+    read_settings(conn)?;
     Ok(())
+}
+
+fn read_settings(conn: &Connection) -> Result<Value> {
+    let get = |key: &str| -> Result<Option<Value>> {
+        let raw: Option<String> = conn
+            .query_row("SELECT value FROM settings WHERE key=?", [key], |r| r.get(0))
+            .optional()?;
+        raw.map(|s| serde_json::from_str(&s).context("malformed library setting"))
+            .transpose()
+    };
+    let default = get("default_harness")?.unwrap_or(Value::Null);
+    validate_harness(&default)?;
+    let style = get("icon_style")?.unwrap_or(json!("color"));
+    anyhow::ensure!(
+        style == "color" || style == "monochrome",
+        "malformed icon_style setting"
+    );
+    Ok(json!({"default_harness":default,"icon_style":style}))
 }
 
 fn validate_schema(conn: &Connection) -> Result<()> {
@@ -566,6 +597,7 @@ fn validate_schema(conn: &Connection) -> Result<()> {
         ("project_chats", &[("project_id", "INTEGER", 1), ("uid", "TEXT", 2)]),
         ("ignored_sources", &[("path", "TEXT", 1), ("resolved", "TEXT", 0)]),
         ("project_pins", &[("uid", "TEXT", 1), ("pinned_ms", "INTEGER", 0)]),
+        ("chat_titles", &[("uid", "TEXT", 1), ("title", "TEXT", 0)]),
     ];
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (table, expected) in tables {

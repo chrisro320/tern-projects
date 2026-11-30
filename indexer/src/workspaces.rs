@@ -6,8 +6,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -239,7 +240,23 @@ fn commits(c: &Value) -> Result<Value> {
     let refs = if head.is_none() && count > 0 {
         git(path, &["for-each-ref", "--format=%(refname)"])?.lines().map(str::to_owned).collect::<Vec<_>>()
     } else { Vec::new() };
-    Ok(json!({"count":count, "tip":tip, "head":head, "titles":titles, "refs":refs}))
+    let retained = retained(source, path, tip.as_deref())?;
+    Ok(json!({"count":count, "tip":tip, "head":head, "titles":titles, "refs":refs, "retained":retained}))
+}
+// Commits that any checkout ref or HEAD keeps and no source ref or HEAD reaches, on any branch or tag: what
+// removing the workspace could lose (OVNFS's own guard follows only HEAD and branches). A checkout reads the
+// source's later objects through its copy-on-write view; any it cannot see are skipped, never fatal.
+fn retained(source: &str, path: &str, tip: Option<&str>) -> Result<u64> {
+    let mut negated = String::new();
+    for sha in git(source, &["for-each-ref", "--format=%(objectname)"])?.lines().chain(tip) {
+        negated.push('^'); negated.push_str(sha); negated.push('\n');
+    }
+    let mut child = command("git", &["-C", path, "rev-list", "--count", "--all", "--ignore-missing", "--stdin"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context("cannot run git")?;
+    child.stdin.take().context("cannot write to git")?.write_all(negated.as_bytes())?;
+    let out = child.wait_with_output().context("cannot run git")?;
+    ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(String::from_utf8(out.stdout)?.trim().parse()?)
 }
 fn details(executable: &Path, c: &Value) -> Result<Value> {
     let diff = ovnfs(executable, &["diff", c["name"].as_str().unwrap(), "--json"], false)?;

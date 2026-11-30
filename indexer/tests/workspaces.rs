@@ -272,6 +272,34 @@ fn unborn_checkout_counts_other_refs_and_blocks_unreadable_history() {
     assert!(!fs::read_to_string(t.path().join("calls")).unwrap().contains("rm "));
 }
 #[test]
+fn commits_on_other_checkout_branches_are_retained_until_the_source_has_them() {
+    let t = fixture();
+    let source = t.path().join("source");
+    let checkout = t.path().join("checkout");
+    init_repo(&source);
+    git(&source, &["commit", "--allow-empty", "-m", "source base"]);
+    init_repo(&checkout);
+    git(&checkout, &["fetch", source.to_str().unwrap(), "main"]);
+    git(&checkout, &["reset", "--hard", "FETCH_HEAD"]);
+    let c = set_checkout(t.path(), &source, &checkout, true);
+    let info = || value(call(t.path(), json!({"action":"details","name":"parent","identity":c["identity"]})));
+    assert_eq!(info()["commits"]["retained"], 0);
+    // Work committed on a side branch, then left by switching back, is not on HEAD but still retained.
+    git(&checkout, &["switch", "-c", "private"]);
+    git(&checkout, &["commit", "--allow-empty", "-m", "private work"]);
+    git(&checkout, &["switch", "main"]);
+    let parked = info();
+    assert!(parked["error"].is_null(), "{parked}");
+    assert_eq!(parked["commits"]["count"], 0);
+    assert_eq!(parked["commits"]["retained"], 1);
+    // A tag alone keeps a commit too; OVNFS's own removal guard does not look at tags.
+    git(&checkout, &["tag", "kept", "private"]);
+    git(&checkout, &["branch", "-D", "private"]);
+    assert_eq!(info()["commits"]["retained"], 1);
+    git(&source, &["fetch", checkout.to_str().unwrap(), "refs/tags/kept:refs/heads/landed"]);
+    assert_eq!(info()["commits"]["retained"], 0);
+}
+#[test]
 fn subfolder_capture_root_is_explicit_and_validated_before_creation() {
     let t = fixture();
     let source = t.path().join("source");

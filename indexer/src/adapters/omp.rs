@@ -72,6 +72,8 @@ where
     let mut last_assistant = String::new();
     let mut body_parts: Vec<String> = Vec::new();
     let mut messages: i64 = 0;
+    let mut forked_from: Option<String> = None;
+    let mut forked_at: Option<i64> = None;
 
     for line in content.lines() {
         if line.trim().is_empty() { continue; }
@@ -92,6 +94,9 @@ where
         if rec_type == "session" {
             id = v.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
             cwd = v.get("cwd").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            forked_from = fork_parent(&v);
+            // A fork copies its source's entries with their old timestamps; it began when it was forked.
+            if forked_from.is_some() { forked_at = ts_ms; }
             if let Some(t) = v.get("title").and_then(|v| v.as_str()) {
                 if !t.is_empty() { session_title = Some(t.to_string()); }
             }
@@ -169,14 +174,47 @@ where
         cwd,
         branch: None,
         model,
-        created_ms: created_ms.unwrap_or(now_ms),
+        created_ms: forked_at.or(created_ms).unwrap_or(now_ms),
         updated_ms: upd,
         messages,
         first_user,
         last_assistant,
         body,
         resume,
+        forked_from,
     }))
+}
+
+/// The id of the chat a session file was forked from. OMP and Pi write the header's
+/// `parentSession` as the source's id, or as its file path when a session branches into a new file.
+pub fn fork_parent(header: &serde_json::Value) -> Option<String> {
+    let parent = header.get("parentSession")?.as_str()?.trim();
+    if parent.is_empty() {
+        return None;
+    }
+    if !parent.contains(['/', '\\']) && !parent.ends_with(".jsonl") {
+        return Some(parent.to_string());
+    }
+    let path = Path::new(parent);
+    header_id(path).or_else(|| {
+        // A moved or deleted source still names its id after the timestamp: `<time>_<id>.jsonl`.
+        let stem = path.file_stem()?.to_str()?;
+        let id = stem.rsplit_once('_').map_or(stem, |(_, id)| id);
+        (!id.is_empty()).then(|| id.to_string())
+    })
+}
+
+/// The `id` of a session file's header, read from its first lines only.
+fn header_id(path: &Path) -> Option<String> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path).ok()?;
+    for line in std::io::BufReader::new(file).lines().take(8) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line.ok()?) else { continue };
+        if v.get("type").and_then(|t| t.as_str()) == Some("session") {
+            return v.get("id").and_then(|i| i.as_str()).filter(|id| !id.is_empty()).map(str::to_string);
+        }
+    }
+    None
 }
 
 fn get_ts(v: &serde_json::Value) -> Option<i64> {

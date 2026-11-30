@@ -473,3 +473,85 @@ fn test_projects_command() {
     // First recent should have agent field.
     assert!(recent[0].get("agent").is_some(), "recent missing agent field");
 }
+
+#[test]
+fn forks_name_the_chat_they_came_from() {
+    use serde_json::json;
+    use std::io::Write;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let home = make_home_with_dbs(&tmp);
+    let db_path = tmp.path().join("forks.sqlite");
+    let line = |v: serde_json::Value| format!("{v}\n");
+    // A fork carries its source's entries with their original timestamps.
+    let chat = |id: &str, parent: &str| {
+        line(json!({"type":"session","id":id,"cwd":"/home/user/repos/myproject","timestamp":1717300000000i64,"parentSession":parent}))
+            + &line(json!({"type":"message","timestamp":1717236003000i64,"message":{"role":"user","content":[{"type":"text","text":"Write a Python script to index files"}]}}))
+            + &line(json!({"type":"message","timestamp":1717300001000i64,"message":{"role":"user","content":[{"type":"text","text":"Carry on from here"}]}}))
+    };
+    let omp = home.join(".omp/agent/sessions/myproject");
+    let original = omp.join("20240601_session-omp1.jsonl");
+    // `/fork` and Tern's Fork name the source by id; branching into a new file names its path.
+    std::fs::write(omp.join("20240602_fork-by-id.jsonl"), chat("fork-by-id", "session-omp1")).unwrap();
+    std::fs::write(omp.join("20240603_fork-by-path.jsonl"), chat("fork-by-path", original.to_str().unwrap())).unwrap();
+    let gone = omp.join("2024-06-04T00-00-00-000Z_gone-id.jsonl");
+    std::fs::write(omp.join("20240604_fork-of-gone.jsonl"), chat("fork-of-gone", gone.to_str().unwrap())).unwrap();
+    std::fs::write(omp.join("20240605_fork-of-fork.jsonl"), chat("fork-of-fork", "fork-by-id")).unwrap();
+    // A subagent transcript also names its parent's path but is not a chat of its own.
+    std::fs::create_dir_all(omp.join("20240601_session-omp1")).unwrap();
+    std::fs::write(omp.join("20240601_session-omp1/Scout.jsonl"), chat("scout", original.to_str().unwrap())).unwrap();
+    std::fs::write(home.join(".pi/agent/sessions/piproject/20240602_pi-fork.jsonl"), chat("pi-fork", "pi-session1")).unwrap();
+    let rollout = home.join(".codex/rollout-fork.jsonl");
+    std::fs::write(&rollout,
+        line(json!({"timestamp":"2024-06-01T10:00:00Z","type":"session_meta","payload":{"id":"codex-fork-1","cwd":"/home/user/repos/codex-proj","forked_from_id":"codex-thread-1"}}))
+            + &line(json!({"timestamp":"2024-06-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Try the other approach"}]}})),
+    ).unwrap();
+    rusqlite::Connection::open(home.join(".codex/state_5.sqlite")).unwrap().execute(
+        "INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        rusqlite::params!["codex-fork-1", "Codex fork", null_str(), "/home/user/repos/codex-proj", null_str(), null_str(),
+            "preview", 0, "direct", "", "Try the other approach", 1717300000000i64, 1717300005000i64, rollout.to_str().unwrap()],
+    ).unwrap();
+
+    let forks = |db: &Path| -> std::collections::HashMap<String, serde_json::Value> {
+        let q = run_cmd(db, &home, &["query", "--scope", "all", "--limit", "100"]);
+        q["sessions"].as_array().unwrap().iter()
+            .map(|s| (s["uid"].as_str().unwrap().to_owned(), s.get("forked_from").cloned().unwrap_or_default()))
+            .collect()
+    };
+    let result = run_cmd(&db_path, &home, &["index"]);
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    let seen = forks(&db_path);
+    assert_eq!(seen["omp:fork-by-id"], json!({"uid":"omp:session-omp1","title":"OMP indexer session","created_ms":1717236000000i64}));
+    assert_eq!(seen["omp:fork-by-path"]["uid"], "omp:session-omp1");
+    assert_eq!(seen["omp:fork-of-gone"], json!({"uid":"omp:gone-id"}));
+    // A fork of a fork shows when its own source was forked, not when the first chat began.
+    assert_eq!(seen["omp:fork-of-fork"]["created_ms"], 1717300000000i64);
+    assert_eq!(seen["pi:pi-fork"]["uid"], "pi:pi-session1");
+    assert_eq!(seen["codex:codex-fork-1"]["title"], "Build Codex FTS adapter");
+    assert!(!seen.contains_key("omp:scout"), "a subagent transcript was indexed as a chat");
+    assert_eq!(seen["omp:session-omp1"], serde_json::Value::Null, "the original is not a fork");
+
+    // A fork names its source by the source's name in Projects.
+    let mut rename = Command::new(BIN)
+        .env("TERN_PROJECTS_HOME", &home).arg("--db").arg(&db_path).arg("library")
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    rename.stdin.take().unwrap()
+        .write_all(json!({"op":"chat-rename","uid":"omp:session-omp1","title":"Indexer, first try"}).to_string().as_bytes()).unwrap();
+    assert!(rename.wait_with_output().unwrap().status.success());
+    assert_eq!(forks(&db_path)["omp:fork-by-id"]["title"], "Indexer, first try");
+
+    // An index made before forks were tracked fills them in on its next run, without a rebuild.
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch("DROP TABLE session_forks").unwrap();
+    drop(conn);
+    let result = run_cmd(&db_path, &home, &["index"]);
+    assert!(result["changed"].as_i64().unwrap() > 0, "{result}");
+    assert_eq!(forks(&db_path)["omp:fork-by-id"]["uid"], "omp:session-omp1");
+    let version: i64 = rusqlite::Connection::open(&db_path).unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, 1);
+
+    // A fork whose file stops naming a source is no longer marked.
+    std::fs::write(omp.join("20240602_fork-by-id.jsonl"), chat("fork-by-id", "") + "\n").unwrap();
+    run_cmd(&db_path, &home, &["index"]);
+    assert_eq!(forks(&db_path)["omp:fork-by-id"], serde_json::Value::Null);
+}

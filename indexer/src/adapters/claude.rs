@@ -215,6 +215,8 @@ impl Adapter for ClaudeAdapter {
                 String::new(), // cwd resolved at index time from the stored cwd
                 vec!["claude".to_string(), "--resume".to_string(), id],
             ),
+            // `--fork-session` copies keep no pointer to their source.
+            forked_from: None,
         }))
     }
 }

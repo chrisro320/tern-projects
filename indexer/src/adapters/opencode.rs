@@ -130,6 +130,8 @@ impl Adapter for OpenCodeAdapter {
                 String::new(),
                 vec!["opencode".to_string(), "--session".to_string(), id.to_string()],
             ),
+            // `parent_id` marks subagent sessions as well as forks, and those are not indexed.
+            forked_from: None,
         }))
     }
 }

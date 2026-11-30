@@ -191,6 +191,11 @@ fn run_index(db_path: &Path, home: &Path) {
 
                         let resume_json = serde_json::to_string(&parsed.resume)?;
                         let uid = format!("{}:{}", agent, parsed.id);
+                        let forked_from = parsed
+                            .forked_from
+                            .as_ref()
+                            .map(|parent| format!("{agent}:{parent}"))
+                            .filter(|parent| *parent != uid);
 
                         db::upsert_session(&conn, &db::UpsertData {
                             uid: &uid,
@@ -210,6 +215,7 @@ fn run_index(db_path: &Path, home: &Path) {
                             resume_json: &resume_json,
                             body: &parsed.body,
                             source_version: &cand.version,
+                            forked_from: forked_from.as_deref(),
                         })?;
                         adapter_changed += 1;
                     }

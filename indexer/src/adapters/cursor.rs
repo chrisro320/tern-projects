@@ -199,6 +199,7 @@ impl Adapter for CursorAdapter {
             last_assistant,
             body,
             resume,
+            forked_from: None,
         }))
     }
 }

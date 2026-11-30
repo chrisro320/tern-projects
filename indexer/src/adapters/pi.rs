@@ -2,7 +2,7 @@ use std::path::Path;
 use crate::model::{Candidate, Parsed, Resume};
 use crate::text::{clean_user, one_line, cap_body};
 use super::Adapter;
-use super::omp::candidates_at;
+use super::omp::{candidates_at, fork_parent};
 
 pub struct PiAdapter;
 
@@ -28,6 +28,8 @@ impl Adapter for PiAdapter {
         let mut last_assistant = String::new();
         let mut body_parts: Vec<String> = Vec::new();
         let mut messages: i64 = 0;
+        let mut forked_from: Option<String> = None;
+        let mut forked_at: Option<i64> = None;
 
         for line in content.lines() {
             if line.trim().is_empty() { continue; }
@@ -47,6 +49,9 @@ impl Adapter for PiAdapter {
             if rec_type == "session" {
                 id = v.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 cwd = v.get("cwd").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                forked_from = fork_parent(&v);
+                // A fork copies its source's entries with their old timestamps; it began when it was forked.
+                if forked_from.is_some() { forked_at = ts_ms; }
             } else if rec_type == "session_info" {
                 if let Some(n) = v.get("name").and_then(|v| v.as_str()) {
                     if !n.is_empty() { session_name = Some(n.to_string()); }
@@ -109,7 +114,7 @@ impl Adapter for PiAdapter {
             cwd,
             branch: None,
             model,
-            created_ms: created_ms.unwrap_or(now_ms),
+            created_ms: forked_at.or(created_ms).unwrap_or(now_ms),
             updated_ms: upd,
             messages,
             first_user,
@@ -119,6 +124,7 @@ impl Adapter for PiAdapter {
                 String::new(),
                 vec!["pi".to_string(), "--session".to_string(), path_str.to_string()],
             ),
+            forked_from,
         }))
     }
 }

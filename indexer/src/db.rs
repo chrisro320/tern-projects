@@ -38,8 +38,28 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
     if user_version != SCHEMA_VERSION {
         migrate(&mut conn)?;
     }
+    ensure_forks(&mut conn)?;
 
     Ok(conn)
+}
+
+/// Fork-only: which chat each fork came from. A table of its own keeps the upstream schema
+/// version; adding it to an existing index re-reads every source once to fill it.
+fn ensure_forks(conn: &mut Connection) -> anyhow::Result<()> {
+    const PRESENT: &str =
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_forks')";
+    if conn.query_row(PRESENT, [], |r| r.get::<_, bool>(0))? {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !tx.query_row(PRESENT, [], |r| r.get::<_, bool>(0))? {
+        tx.execute_batch(
+            "CREATE TABLE session_forks(uid TEXT PRIMARY KEY, parent_uid TEXT NOT NULL);
+             UPDATE sources SET version='';",
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// Open read-only for a helper DB (e.g. agent stores).
@@ -62,6 +82,7 @@ fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     tx.execute_batch(
         "
         DROP TABLE IF EXISTS sessions_fts;
+        DROP TABLE IF EXISTS session_forks;
         DROP TABLE IF EXISTS sessions;
         DROP TABLE IF EXISTS sources;
         CREATE TABLE sources(source TEXT PRIMARY KEY, agent TEXT NOT NULL, version TEXT NOT NULL);
@@ -90,6 +111,7 @@ fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
             title, body,
             tokenize='unicode61 remove_diacritics 2'
         );
+        CREATE TABLE session_forks(uid TEXT PRIMARY KEY, parent_uid TEXT NOT NULL);
         PRAGMA user_version=1;
     ",
     )?;
@@ -125,6 +147,8 @@ pub struct UpsertData<'a> {
     pub resume_json: &'a str,
     pub body: &'a str,
     pub source_version: &'a str,
+    /// The uid of the chat this one was forked from.
+    pub forked_from: Option<&'a str>,
 }
 
 pub fn upsert_session(conn: &Connection, d: &UpsertData<'_>) -> anyhow::Result<()> {
@@ -175,6 +199,15 @@ pub fn upsert_session(conn: &Connection, d: &UpsertData<'_>) -> anyhow::Result<(
         params![d.source, d.agent, d.source_version],
     )?;
 
+    match d.forked_from {
+        Some(parent) => conn.execute(
+            "INSERT INTO session_forks(uid, parent_uid) VALUES(?1,?2)
+             ON CONFLICT(uid) DO UPDATE SET parent_uid=excluded.parent_uid",
+            params![d.uid, parent],
+        )?,
+        None => conn.execute("DELETE FROM session_forks WHERE uid = ?1", params![d.uid])?,
+    };
+
     Ok(())
 }
 
@@ -189,6 +222,10 @@ pub fn delete_by_source(conn: &Connection, source: &str) -> anyhow::Result<()> {
         .ok();
     if let Some(rowid) = rowid {
         conn.execute("DELETE FROM sessions_fts WHERE rowid = ?1", params![rowid])?;
+        conn.execute(
+            "DELETE FROM session_forks WHERE uid = (SELECT uid FROM sessions WHERE rowid = ?1)",
+            params![rowid],
+        )?;
         conn.execute("DELETE FROM sessions WHERE rowid = ?1", params![rowid])?;
     }
     Ok(())

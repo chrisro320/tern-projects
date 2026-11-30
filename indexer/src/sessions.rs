@@ -2,7 +2,7 @@
 use crate::{
     db, git,
     library::Library,
-    model::{project_label, Assignment, SessionJson},
+    model::{project_label, Assignment, ForkedFrom, SessionJson},
 };
 use anyhow::{Context, Result};
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
@@ -56,6 +56,9 @@ fn rows(conn: &Connection, sql: &str, values: &[SqlValue], home: &str) -> Result
             let assigned: Option<i64> = r.get(18)?;
             let raw: String = r.get(13)?;
             let project_pinned_ms: Option<i64> = r.get(19)?;
+            let fork_uid: Option<String> = r.get(21)?;
+            let fork_title: Option<String> = r.get(22)?;
+            let fork_created_ms: Option<i64> = r.get(23)?;
             let resume = serde_json::from_str(&raw).map_err(|e| {
                 rusqlite::Error::FromSqlConversionFailure(
                     13,
@@ -89,13 +92,16 @@ fn rows(conn: &Connection, sql: &str, values: &[SqlValue], home: &str) -> Result
                 project_pinned: project_pinned_ms.is_some(),
                 project_pinned_ms,
                 original_title: r.get(20)?,
+                forked_from: fork_uid.map(|uid| ForkedFrom { uid, title: fork_title, created_ms: fork_created_ms }),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
+// A fork names the chat it came from, by its Projects name when it has one; a source in an ignored folder stays
+// unnamed, like the chat itself.
 fn select(snippet: &str) -> String {
-    format!("SELECT {COLUMNS},{snippet},cs.pinned_ms,cs.archived_ms,COALESCE(cs.assignment,'automatic'),cs.project_id,pp.pinned_ms,CASE WHEN ct.title IS NULL THEN NULL ELSE s.title END FROM sessions s")
+    format!("SELECT {COLUMNS},{snippet},cs.pinned_ms,cs.archived_ms,COALESCE(cs.assignment,'automatic'),cs.project_id,pp.pinned_ms,CASE WHEN ct.title IS NULL THEN NULL ELSE s.title END,sf.parent_uid,COALESCE(pct.title,ps.title),ps.created_ms FROM sessions s LEFT JOIN session_forks sf ON sf.uid=s.uid LEFT JOIN sessions ps ON ps.uid=sf.parent_uid AND ps.uid NOT IN (SELECT uid FROM temp.ignored_uids) LEFT JOIN library.chat_titles pct ON pct.uid=ps.uid")
 }
 /// Chats pinned in their project or folder lead it, newest pin first; the rest keep their order.
 fn pins_first<'a>(chats: impl Iterator<Item = &'a SessionJson>) -> Vec<&'a SessionJson> {

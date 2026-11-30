@@ -442,6 +442,7 @@ local function fetch_preview(s: any)
 		if s.preview == p and p.seq == seq and p.want == chat.uid then
 			local ok = err == nil and type(data) == "table" and type(data.turns) == "table"
 			p.agent = chat.agent
+			p.forked_from = chat.forked_from
 			p.title = if ok and type(data.title) == "string" and data.title ~= "" then data.title else preview_title(chat.title)
 			p.data = if ok then data else nil
 			p.error = if ok then nil else (err or "The backend returned no transcript.")
@@ -478,6 +479,7 @@ local function clear_preview(s: any)
 	p.data = nil
 	p.error = nil
 	p.agent = nil
+	p.forked_from = nil
 	p.title = preview_title(nil)
 	p.hint = "No chat selected."
 end
@@ -1727,6 +1729,11 @@ local function search_bar(s: any): {any}
 		ui.el("div", {key = "search-controls", class = "tp-bar"}, controls),
 	}
 end
+-- Where a fork came from: its source's name and start, or only that it is a fork when the source is not indexed.
+local function fork_note(f: any): string
+	if type(f.title) ~= "string" or f.title == "" then return "Forked chat" end
+	return "Forked from " .. f.title .. (if type(f.created_ms) == "number" then " · " .. fmt.age(f.created_ms) else "")
+end
 -- Recents scope: This folder (default; chats started where Search's Worktree scope looks) or All chats.
 local function recent_filter_seg(s: any): any
 	return c.seg({
@@ -1768,8 +1775,12 @@ local function list_view(s: any): any
 				props.label = r.title or r.uid
 				-- A project pin leads only its project or folder card and This folder, so it is marked only there.
 				local grouped = r.project_pinned and (child or (key == "recent:" .. r.uid and s.recent_filter == "folder"))
-				props.value = if r.pinned or grouped then {ui.span("\u{f08d} ", "icon"), ui.span(fmt.age(r.updated_ms or 0), "muted")} else fmt.age(r.updated_ms or 0)
-				props.title = fmt.agent_label(r.agent or "") .. " · " .. fmt.path(r.cwd or "") .. (if r.pinned then " · Pinned" else "") .. (if grouped then " · Pinned in project" else "")
+				local marks = {}
+				if r.forked_from then table.insert(marks, ui.span("\u{f126} ", "icon")) end
+				if r.pinned or grouped then table.insert(marks, ui.span("\u{f08d} ", "icon")) end
+				local age = fmt.age(r.updated_ms or 0)
+				if #marks > 0 then table.insert(marks, ui.span(age, "muted")); props.value = marks else props.value = age end
+				props.title = fmt.agent_label(r.agent or "") .. " · " .. fmt.path(r.cwd or "") .. (if r.pinned then " · Pinned" else "") .. (if grouped then " · Pinned in project" else "") .. (if r.forked_from then " · " .. fork_note(r.forked_from) else "")
 				local snippet = s.mode == "search" and s.query.text ~= "" and type(r.snippet) == "string" and r.snippet ~= ""
 				if snippet then
 					props.detail = fmt.snippet_spans(r.snippet, r.title)
@@ -1993,6 +2004,7 @@ local function dock_view(s: any): any?
 		if r.pinned then table.insert(heading, ui.el("span", {class = "tp-pin", title = "Pinned", aria = "Pinned"}, {ui.node("icon", {name = "pin"})})) end
 		table.insert(kids, ui.el("div", {class = "tp-dock-h"}, heading))
 		table.insert(kids, ui.node("text", {text = meta, truncate = "end", role = "tern-projects.dock-meta"}))
+		if r.forked_from then table.insert(kids, ui.node("text", {text = "\u{f126} " .. fork_note(r.forked_from), truncate = "end", title = fork_note(r.forked_from), role = "tern-projects.dock-fork"})) end
 		local where = {ui.node("text", {text = display_path(r.cwd or "", math.max(18, (s.cols or 44) - 12)), truncate = "start", grow = 1, title = r.cwd, role = "tern-projects.dock-path"})}
 		if type(r.branch) == "string" and r.branch ~= "" then table.insert(where, ui.node("text", {text = "⎇ " .. r.branch, title = r.branch, truncate = "end", role = "tern-projects.dock-branch"})) end
 		table.insert(kids, ui.el("div", {class = "tp-dock-where"}, where))
@@ -2080,6 +2092,7 @@ local function preview_view(s: any): any
 	else
 		local label = if type(data.label) == "string" then data.label else "Agent"
 		table.insert(kids, ui.el("div", {key = "meta", class = "tp-chat-meta", text = label .. " · " .. fmt.path(tostring(data.cwd or ""))}))
+		if p.forked_from then table.insert(kids, ui.el("div", {key = "fork", class = "tp-chat-meta", text = fork_note(p.forked_from)})) end
 		local hidden = tonumber(data.hidden) or 0
 		if hidden > 0 then
 			table.insert(kids, ui.el("div", {key = "hidden", class = "tp-chat-meta", text = string.format("%d earlier message%s omitted", hidden, if hidden == 1 then "" else "s")}))
@@ -2120,6 +2133,8 @@ end
 -- Block --------------------------------------------------------------------------------------------
 
 local panel: BlockDef<any> = {
+	-- Native editing: a click places the caret and a drag selects in the panel's text fields.
+	features = {"edit"},
 	init = function(cx, args, saved)
 		-- A reopened pane keeps the folder it was retargeted to, and the last Recents scope.
 		local carried_cwd = if type(saved) == "table" and type(saved.ctx_cwd) == "string" then saved.ctx_cwd else nil

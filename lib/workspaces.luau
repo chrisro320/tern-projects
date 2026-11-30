@@ -484,7 +484,9 @@ function M.event(s: any, ev: any): boolean
 	if not w.active then return false end
 	if w.dialog and w.dialog.field and (ev.ev == "edit" or ev.ev == "focus") and ev.id == "layer.workspace.form.name" then
 		w.dialog.focus = 0
-		if ev.ev == "edit" then input.edit(w.dialog.field, ev); w.dialog.all = false end
+		-- Native editing places the caret only in the field Tern has focused.
+		if ev.ev == "focus" then s.cx:frame({{"focus", ev.id}})
+		else input.edit(w.dialog.field, ev); w.dialog.all = false end
 		return true
 	end
 	if ev.ev == "action" and ev.act == "ws" then

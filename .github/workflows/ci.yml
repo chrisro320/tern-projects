@@ -76,6 +76,8 @@ jobs:
         run: python3 scripts/test_recents.py
       - name: Check panel folder follows the terminal
         run: python3 scripts/test_follow_cwd.py
+      - name: Check a panel left alone in its tab closes
+        run: python3 scripts/test_lone_panel.py
       - name: Check optional Workspaces behavior and safety
         run: python3 scripts/test-workspaces.py
       - name: Check workspace agent tracking

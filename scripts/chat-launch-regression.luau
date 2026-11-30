@@ -29,6 +29,7 @@ local function fixture()
 			if path == "./lib/fmt" or path == "../lib/fmt" then return {pct = function(v) return v end, unpct = function(v) return v end} end
 			-- Terminal-following events stay inert in this launch-only fixture.
 			if path == "./lib/follow-cwd" then return {start = function() end, track = function() end} end
+			if path == "./lib/lone-panel" then return {start = function() end} end
 			return {}
 		end}, {__index = getfenv()})
 		setfenv(chunk, environment)

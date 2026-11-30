@@ -13,6 +13,7 @@ local pct = fmt.pct
 require("./lib/workspace-agents").start()
 local follow = require("./lib/follow-cwd")
 follow.start()
+require("./lib/lone-panel").start()
 
 local KIND = "tern-projects.panel"
 local WIDTH = 56

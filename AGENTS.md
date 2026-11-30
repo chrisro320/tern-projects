@@ -25,6 +25,7 @@ python3 scripts/check-luau.py                          # Requires luau-compile 0
 python3 scripts/test_chat_launch.py                    # Requires Luau CLI 0.745
 python3 scripts/test_recents.py                        # Requires Luau CLI 0.745; Recents scope, no model
 python3 scripts/test_follow_cwd.py                     # Requires Luau CLI 0.745; panel folder follows the tab's terminal, no window
+python3 scripts/test_lone_panel.py                     # Requires Luau CLI 0.745; panel closes once alone in its tab, no window
 python3 scripts/test-workspaces.py                     # Optional tab, launch, dialogs and mutation guards
 python3 scripts/test-workspace-agents.py               # Lazy native Tern agent tracking
 actionlint                                           # Requires actionlint 1.7.12
@@ -52,6 +53,7 @@ tern plugin reload                                   # Reload plugin in running 
 | `lib/workspaces.luau`, `lib/workspace-agents.luau`, `indexer/src/workspaces.rs` | Optional OVNFS view, lazy window agent bridge, guarded checkout operations. |
 | `lib/chat-launch.luau`, `lib/resume.luau` | Origin-targeted host tab launches and ACP resume command selection. |
 | `lib/follow-cwd.luau` | Window-only: per-tab last focused terminal/agent, pushes its folder to the tab's panels; `follow?` route for Refresh. |
+| `lib/lone-panel.luau` | Window-only: closes a panel once its tab loses its last other block (close, park, move); a panel moved into its own tab stays. Sweeps on pane/tab/focus/float events and every 2 s while the window has a panel (focus-preserving moves, reload seeding). |
 | `lib/input.luau`, `lib/textfield.luau` | Shortcuts, UTF-16 native edits, UTF-8 text fields. |
 | `lib/ui.luau`, `lib/picker.luau`, `lib/project-editor.luau`, `lib/fmt.luau` | Shared widgets, selection sheets, project drafts/directory browser, formatting. |
 | `indexer/src/main.rs`, `indexer/src/model.rs`, `indexer/src/text.rs`, `indexer/src/git.rs` | CLI entry, data types, quoting/timestamps, Git/worktree resolution. |

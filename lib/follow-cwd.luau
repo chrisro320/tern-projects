@@ -10,7 +10,9 @@ local loaded = false
 local function shell(p: any): boolean
 	return p ~= nil and p.tab ~= nil and (p.kind == "terminal" or p.kind == "agent")
 end
-local function send(cx: any, panel: number, cwd: any)
+-- The followed shell itself goes too, even with no known folder: chats open beside it (blocks/panel.luau).
+local function send(cx: any, panel: number, from: any, cwd: any)
+	cx.session:event(panel, {ev = "action", id = "main", act = "follow-pane", value = string.format("%.0f", from.pane)})
 	if type(cwd) == "string" and cwd ~= "" then
 		cx.session:event(panel, {ev = "action", id = "main", act = "follow-cwd", value = cwd})
 	end
@@ -37,6 +39,18 @@ function M.track(from: any)
 	if shell(from) then last[from.tab] = from.pane end
 end
 
+-- The shell `panel` follows, for a chat to open beside; nil when it follows none.
+function M.followed(cx: any, panel: number): number?
+	local panes = cx.session:panes()
+	for _, p in panes do
+		if p.pane == panel then
+			local from = source(cx, panes, p)
+			return if from then from.pane else nil
+		end
+	end
+	return nil
+end
+
 function M.start()
 	if loaded then return end
 	loaded = true
@@ -49,7 +63,7 @@ function M.start()
 		last[focused.tab] = focused.pane
 		-- Sent even when unchanged: the panel may have been retargeted from another pane meanwhile.
 		for _, p in panes do
-			if p.block == KIND and p.tab == focused.tab then send(cx, p.pane, focused.cwd) end
+			if p.block == KIND and p.tab == focused.tab then send(cx, p.pane, focused, focused.cwd) end
 		end
 	end)
 	tern.on("cwd", function(ev: any, cx: any)
@@ -58,7 +72,7 @@ function M.start()
 		for _, p in panes do
 			if p.block == KIND then
 				local from = source(cx, panes, p)
-				if from and from.pane == ev.pane then send(cx, p.pane, ev.path) end
+				if from and from.pane == ev.pane then send(cx, p.pane, from, ev.path) end
 			end
 		end
 	end)
@@ -69,7 +83,7 @@ function M.start()
 		for _, p in panes do
 			if p.pane == link.pane and p.block == KIND then
 				local from = source(cx, panes, p)
-				if from then send(cx, p.pane, from.cwd) end
+				if from then send(cx, p.pane, from, from.cwd) end
 			end
 		end
 		return {handled = true}

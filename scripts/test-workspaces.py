@@ -67,7 +67,7 @@ local function require(path)
     return assert(modules[name], "unknown fixture dependency: " .. path)
 end
 __MODULES__
-modules["chat-launch"].open = function(pane, cwd, command, resuming, live, _fallback)
+modules["chat-launch"].open = function(pane, _target, cwd, command, resuming, live, _fallback)
     check(live(), "workspace launch retains the panel liveness boundary")
     table.insert(launched, {pane = pane, cwd = cwd, command = command, resuming = resuming})
 end

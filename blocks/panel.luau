@@ -385,12 +385,12 @@ local function follow_cwd(s: any, cwd: any): boolean
 	elseif s.mode == "search" and s.scope ~= "all" and not s.search_cwd then s.offset = 0; s.page = 0; reload(s) end
 	return true
 end
-local function open_chat_tab(s: any, cwd: string, command: string, resuming: boolean, fallback: () -> ())
+local function open_chat(s: any, cwd: string, command: string, resuming: boolean, fallback: () -> ())
 	if cwd == "" or command == "" or string.find(cwd, "[%z\r\n]") or string.find(command, "[%z\r\n]") then
 		toast(s, "error", "Invalid chat launch", "The working directory or command is missing or invalid.")
 		return
 	end
-	chat_launch.open(s.cx.pane, cwd, command, resuming, function() return live(s) end, fallback)
+	chat_launch.open(s.cx.pane, s.follow_pane, cwd, command, resuming, function() return live(s) end, fallback)
 end
 local function resume(s: any, chat: any)
 	local r = chat.resume
@@ -403,7 +403,7 @@ local function resume(s: any, chat: any)
 	elseif r.command and r.command ~= "" then
 		local cwd = chat.cwd or ""
 		local cmd = r.command
-		open_chat_tab(s, cwd, cmd, true, function()
+		open_chat(s, cwd, cmd, true, function()
 			if not live(s) then return end
 			s.cx:open("tern-projects://resume?cwd=" .. fmt.pct(cwd) .. "&cmd=" .. fmt.pct(cmd))
 		end)
@@ -866,7 +866,7 @@ local function launch_route(s: any, plan: any)
 	if type(plan.cwd) ~= "string" or plan.cwd == "" or type(plan.command) ~= "string" or plan.command == "" or string.find(plan.cwd, "[%z\r\n]") or string.find(plan.command, "[%z\r\n]") then s.error = "The launch plan was incomplete."; return end
 	clear_launch_claim(s)
 	s.picker = nil; s.confirm = nil; s.pending_plan = nil
-	open_chat_tab(s, plan.cwd, plan.command, false, function()
+	open_chat(s, plan.cwd, plan.command, false, function()
 		if not live(s) then return end
 		-- The CLI may have used its full timeout. Give the fallback a fresh lifetime.
 		launch_nonce += 1
@@ -2325,6 +2325,10 @@ local panel: BlockDef<any> = {
 	end,
 	event = function(s, ev, cx)
 		local id, name = ev.id or "", ev.ev
+		if name == "action" and ev.act == "follow-pane" then
+			s.follow_pane = tonumber(ev.value)
+			return
+		end
 		if name == "action" and ev.act == "follow-cwd" then
 			if follow_cwd(s, ev.value) then cx:render() end
 			return

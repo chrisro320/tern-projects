@@ -51,8 +51,8 @@ tern plugin reload                                   # Reload plugin in running 
 | `lib/backend.luau`, `lib/cli.luau` | Cargo builds, binary cache, request queue, CLI JSON, deletion/update coordination. |
 | `lib/updates.luau` | Host-only update checks, consent-gated installation, recovery. |
 | `lib/workspaces.luau`, `lib/workspace-agents.luau`, `indexer/src/workspaces.rs` | Optional OVNFS view, lazy window agent bridge, guarded checkout operations. |
-| `lib/chat-launch.luau`, `lib/resume.luau` | Origin-targeted host tab launches and ACP resume command selection. |
-| `lib/follow-cwd.luau` | Window-only: per-tab last focused terminal/agent, pushes its folder to the tab's panels; `follow?` route for Refresh. |
+| `lib/chat-launch.luau`, `lib/resume.luau` | Origin-targeted host split launches and ACP resume command selection. |
+| `lib/follow-cwd.luau` | Window-only: per-tab last focused terminal/agent, pushes it (`follow-pane`) and its folder to the tab's panels; `follow?` route for Refresh; `followed()` for the link fallback. |
 | `lib/lone-panel.luau` | Window-only: closes a panel once its tab loses its last other block (close, park, move); a panel moved into its own tab stays. Sweeps on pane/tab/focus/float events and every 2 s while the window has a panel (focus-preserving moves, reload seeding). |
 | `lib/input.luau`, `lib/textfield.luau` | Shortcuts, UTF-16 native edits, UTF-8 text fields. |
 | `lib/ui.luau`, `lib/picker.luau`, `lib/project-editor.luau`, `lib/fmt.luau` | Shared widgets, selection sheets, project drafts/directory browser, formatting. |
@@ -124,8 +124,8 @@ For a new harness, follow [docs/adding-a-harness.md](docs/adding-a-harness.md) r
 - `tern-projects://follow?` must not require a focused panel (Refresh and panel init ask from the background). It only answers the calling pane, with the folder of a shell in that pane's own tab.
 - While Settings is open, request a keymap snapshot every second. Stop stale polling through pane/generation liveness; identical snapshots must not redraw or disturb dialogs. Tern's Keyboard editor may omit unbound plugin actions: expose copyable IDs and the native settings-file command without inventing defaults.
 - Fresh chats use the primary project directory as `cwd`. Pass additional folders through supported harness flags (such as `--add-dir`), or warn before launching primary-only. Quote commands per OS: `shell_join` on Unix, Base64-encoded command blocks on Windows.
-- Open chat tabs through the host CLI, resolving the panel's exact window and session before creation and focus. Never fall back to the CLI's default target when the originating panel cannot be found.
-- Create fallback `launch:<nonce>` claims only after the CLI fails. Bind each claim to the exact pane, command, and directory; expire it after 10 seconds and consume it before tab creation. Link fallback still requires a live focused Projects panel on the local host.
+- Open chats as a split right of the shell the panel follows (right of the panel when that shell is not in the panel's tab) through the host CLI, resolving the panel's exact window and session before creation and focus. Never fall back to the CLI's default target when the originating panel cannot be found.
+- Create fallback `launch:<nonce>` claims only after the CLI fails. Bind each claim to the exact pane, command, and directory; expire it after 10 seconds and consume it before creating the split. Link fallback still requires a live focused Projects panel on the local host.
 - Resolve Codex/Claude Resume commands at both launch boundaries: current persisted host ACP preferences for the CLI, and current window preferences for link fallback. Preserve backend/copy commands and `agents.auto_acp` / `agents.keep_tui` opt-outs.
 
 ## Chat preview

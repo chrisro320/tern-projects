@@ -47,8 +47,10 @@ local function take()
     sent = {}
     return out
 end
-local function only(list, pane, value)
-    return #list == 1 and list[1].pane == pane and list[1].act == "follow-cwd" and list[1].value == value
+-- Each send names the followed shell, then its folder.
+local function only(list, pane, shell, value)
+    return #list == 2 and list[1].pane == pane and list[1].act == "follow-pane" and list[1].value == tostring(shell)
+        and list[2].pane == pane and list[2].act == "follow-cwd" and list[2].value == value
 end
 local function focus(id) focused = id; hooks.focus({pane = id, tab = find(id).tab}, cx) end
 local function refresh(pane) return routes[1]({url = "tern-projects://follow?", pane = pane}, cx) end
@@ -65,25 +67,27 @@ local follow = load()
 follow.track(find(1))
 focused = 100
 hooks.cwd({pane = 1, path = "/a/sub"}, cx)
-check(only(take(), 100, "/a/sub"), "a cd in the opening terminal moves its panel")
+check(only(take(), 100, 1, "/a/sub"), "a cd in the opening terminal moves its panel")
 hooks.cwd({pane = 2, path = "/b/sub"}, cx)
 check(#take() == 0, "another terminal's cd is ignored")
 focus(2)
-check(only(take(), 100, "/b"), "focusing another terminal in the tab follows it")
+check(only(take(), 100, 2, "/b"), "focusing another terminal in the tab follows it")
 focus(2)
-check(only(take(), 100, "/b"), "refocusing a terminal sends its folder again for a retargeted panel")
+check(only(take(), 100, 2, "/b"), "refocusing a terminal sends its folder again for a retargeted panel")
 focus(100); focus(4)
 check(#take() == 0, "focusing the panel or a non-terminal pane sends nothing")
 hooks.cwd({pane = 1, path = "/a/again"}, cx)
 check(#take() == 0, "the previously followed terminal no longer moves the panel")
 focus(3)
-check(only(take(), 200, "/c"), "a focus only moves the panel in its own tab")
+check(only(take(), 200, 3, "/c"), "a focus only moves the panel in its own tab")
 focused = 100
 find(2).cwd = "/b/later"
-check(refresh(100).handled and only(take(), 100, "/b/later"), "Refresh sends the followed terminal's current folder")
+check(refresh(100).handled and only(take(), 100, 2, "/b/later"), "Refresh sends the followed terminal's current folder")
+check(follow.followed(cx, 100) == 2, "chats open beside the shell a panel follows")
 find(2).cwd = ""
 refresh(100)
-check(#take() == 0, "an unknown folder is not sent")
+local unknown = take()
+check(#unknown == 1 and unknown[1].act == "follow-pane" and unknown[1].value == "2", "an unknown folder is not sent, its shell still is")
 find(2).cwd = "/b"
 check(routes[1]({url = "tern-projects://resume?cwd=x", pane = 100}, cx) == nil, "other links are left to their routes")
 refresh(1)
@@ -92,10 +96,10 @@ check(#take() == 0, "only a Projects panel can ask for its folder")
 -- followed once focus moves to the panel.
 find(3).tab = 1; focused = 3
 hooks.cwd({pane = 3, path = "/c/moved"}, cx)
-check(only(take(), 100, "/c/moved"), "the focused terminal moved into the tab is followed")
+check(only(take(), 100, 3, "/c/moved"), "the focused terminal moved into the tab is followed")
 find(3).cwd = "/c/moved"; focused = 100
 refresh(100)
-check(only(take(), 100, "/c/moved"), "the moved terminal stays followed after focusing the panel")
+check(only(take(), 100, 3, "/c/moved"), "the moved terminal stays followed after focusing the panel")
 find(3).tab = 2; find(3).cwd = "/c"
 -- Parked panes have no tab: a parked panel follows nothing, not even a parked terminal.
 table.insert(panes, {pane = 300, kind = "plugin", block = PANEL, cwd = "/parked"})
@@ -103,7 +107,7 @@ table.insert(panes, {pane = 6, kind = "terminal", cwd = "/parked-shell"})
 focused = 6
 hooks.cwd({pane = 6, path = "/parked-shell/sub"}, cx)
 refresh(300)
-check(#take() == 0, "a parked panel follows no parked terminal")
+check(#take() == 0 and follow.followed(cx, 300) == nil, "a parked panel follows no parked terminal")
 table.remove(panes); table.remove(panes)
 
 -- After a plugin reload nothing is remembered: only an unambiguous terminal is followed.
@@ -112,9 +116,9 @@ focused = 100
 refresh(100)
 check(#take() == 0, "two terminals in the tab leave the panel where it is")
 refresh(200)
-check(only(take(), 200, "/c"), "the tab's only terminal is followed")
+check(only(take(), 200, 3, "/c"), "the tab's only terminal is followed")
 hooks.cwd({pane = 3, path = "/c/sub"}, cx)
-check(only(take(), 200, "/c/sub"), "the only terminal's cd moves the panel")
+check(only(take(), 200, 3, "/c/sub"), "the only terminal's cd moves the panel")
 -- A terminal focused before its tab had a panel is the one a new panel follows.
 table.insert(panes, {pane = 7, kind = "terminal", tab = 3, cwd = "/e"})
 table.insert(panes, {pane = 8, kind = "terminal", tab = 3, cwd = "/f"})
@@ -123,7 +127,7 @@ check(#take() == 0, "a tab without a panel is sent nothing")
 table.insert(panes, {pane = 400, kind = "plugin", block = PANEL, tab = 3, cwd = "/start"})
 focused = 400
 refresh(400)
-check(only(take(), 400, "/f"), "a terminal focused before the panel opened is followed")
+check(only(take(), 400, 8, "/f"), "a terminal focused before the panel opened is followed")
 print("Follow cwd: " .. tostring(assertions) .. " assertions passed (no terminal or window)")
 '''.replace("__SOURCE__", source)
     with tempfile.TemporaryDirectory(prefix="follow-cwd-") as directory:

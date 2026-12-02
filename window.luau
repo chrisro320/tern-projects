@@ -365,11 +365,12 @@ tern.route.link(function(link: any, cx: SessionContext)
 	if route == "resume" then
 		cmd = resume.command(cmd, cx.settings:get("agents"))
 	end
+	-- As in lib/chat-launch: right of the shell the panel follows, else right of the panel.
 	local ok, pane = pcall(function()
-		return cx.layout:new_tab({ cwd = cwd, command = cmd })
+		return cx.layout:split(follow.followed(cx, link.pane) or link.pane, "right", { cwd = cwd, command = cmd })
 	end)
 	if not ok or pane == nil then
-		cx:toast("error", "Could not open chat tab", if ok then "Tern did not create a tab." else tostring(pane))
+		cx:toast("error", "Could not open chat", if ok then "Tern did not open the chat." else tostring(pane))
 	end
 	return { handled = true }
 end)

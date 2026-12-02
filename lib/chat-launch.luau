@@ -4,7 +4,8 @@ local updates = require("./updates")
 local resume = require("./resume")
 local launch = {}
 
-function launch.open(pane: number, cwd: string, command: string, resuming: boolean, alive: () -> boolean, fallback: () -> ())
+-- A chat opens right of `target` (the shell the panel follows) while it is in the panel's tab, else right of the panel.
+function launch.open(pane: number, target: number?, cwd: string, command: string, resuming: boolean, alive: () -> boolean, fallback: () -> ())
 	local bin = updates.tern_executable()
 	local function run(argv: {string}, cb: (any) -> ())
 		local finished = false
@@ -19,18 +20,18 @@ function launch.open(pane: number, cwd: string, command: string, resuming: boole
 			elseif alive() then fallback() end
 		end
 	end
-	local function create(window: string, session: number, cmd: string)
+	local function create(window: string, session: number, beside: number, cmd: string)
 		if not alive() then return end
 		local session_id = string.format("%.0f", session)
-		run({bin, "new", "tab", session_id, "--window", window, "--cwd", cwd, "--json", "--", cmd}, function(result)
+		run({bin, "split", session_id .. "/" .. string.format("%.0f", beside), "right", "--window", window, "--cwd", cwd, "--json", "--", cmd}, function(result)
 			local ok, created = pcall(tern.json.decode, result.stdout)
-			-- Success may already have created a tab: never fall back and duplicate it.
+			-- Success may already have created a pane: never fall back and duplicate it.
 			if not ok or type(created) ~= "table" or type(created.block) ~= "number" then return end
 			pcall(tern.process.run, {bin, "focus", session_id .. "/" .. string.format("%.0f", created.block), "--window", window}, {timeout_ms = 5000}, function() end)
 		end)
 	end
-	local function with_settings(window: string, session: number)
-		if not resuming then create(window, session, command); return end
+	local function with_settings(window: string, session: number, beside: number)
+		if not resuming then create(window, session, beside, command); return end
 		-- `plugin dir` follows TERN_CONFIG_DIR and the platform's config location.
 		-- Read at launch, not plugin load, so changes to ACP preferences take effect.
 		run({bin, "plugin", "dir", "--window", window}, function(result)
@@ -44,16 +45,19 @@ function launch.open(pane: number, cwd: string, command: string, resuming: boole
 				return resume.command(command, settings.agents or {})
 			end)
 			if not ok then fallback(); return end
-			create(window, session, cmd)
+			create(window, session, beside, cmd)
 		end)
 	end
 	local function locate(layout: any, window: string): boolean
 		if type(layout) ~= "table" or type(layout.sessions) ~= "table" then return false end
 		for _, session in layout.sessions do
 			for _, tab in session.tabs do
+				local found, beside = false, pane
 				for _, block in tab.blocks do
-					if block.id == pane then with_settings(window, session.id); return true end
+					if block.id == pane then found = true end
+					if block.id == target then beside = block.id end
 				end
+				if found then with_settings(window, session.id, beside); return true end
 			end
 		end
 		return false

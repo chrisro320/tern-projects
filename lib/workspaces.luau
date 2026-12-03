@@ -900,6 +900,36 @@ function M.view(s: any): {any}
 	table.insert(nodes, ui.node("list", {key = "workspace", selected = if w.selected and keys[w.selected] then "main.workspace." .. w.selected else nil, max = 1, role = "tern-projects.rows"}, rows))
 	return nodes
 end
+-- Path for the currently selected Workspaces row (checkout, agent's checkout, group folder/source, or add/new row).
+function M.selected_path(s: any): string?
+	local w = s.workspaces
+	if not w or not w.selected then return nil end
+	local row = w.rows[w.selected]
+	if not row then return nil end
+	if row.verb == "menu" or row.verb == "fold" then
+		local checkout = find(w, row.arg)
+		return if checkout then checkout.path else nil
+	elseif row.verb == "agent" and row.up then
+		local parent = w.rows[row.up]
+		local checkout = if parent then find(w, parent.arg) else nil
+		return if checkout then checkout.path else nil
+	elseif row.verb == "new" or row.verb == "add-project" then
+		return if type(row.arg) == "string" and row.arg ~= "" then row.arg else nil
+	elseif row.verb == "toggle" and type(row.arg) == "string" then
+		local project_id = string.match(row.arg, "^project:(.+)$")
+		if project_id then
+			for _, project in w.projects do
+				if tostring(project.id) == project_id then
+					return if project.folders and project.folders[1] then project.folders[1] else nil
+				end
+			end
+		end
+		local source = string.match(row.arg, "^source:(.+)$")
+		if source then return source end
+	end
+	return nil
+end
+
 function M.layer(s: any): any
 	local w, d = s.workspaces, s.workspaces.dialog
 	if not d then return nil end

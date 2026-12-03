@@ -36,12 +36,12 @@ local function was_closed(list, id) return #list == 1 and list[1] == id end
 local function focus(id) hooks.focus({pane = id}, cx) end
 local function close(id) remove(id); hooks.pane_closed({pane = id}, cx) end
 local function tick() local due = timers; timers = {}; for _, fn in due do fn(cx) end end
-local function load()
+local function load(companion)
     hooks, timers = {}, {}
     local lone = (function()
 __SOURCE__
     end)()
-    lone.start()
+    lone.start(companion)
     return lone
 end
 
@@ -122,6 +122,68 @@ tick()
 check(was_closed(take(), 910), "a background move is caught by the slow sweep")
 tick()
 check(#timers == 0, "the slow sweep stops once the window has no Projects panel")
+-- A GitGraph paired beneath Projects does not count as independent company when the terminal closes.
+load(function(id) return id == 922 end)
+panes = {
+    {pane = 920, kind = "plugin", block = PANEL, tab = 12},
+    {pane = 921, kind = "terminal", tab = 12},
+    {pane = 922, kind = "git", tab = 12},
+}
+tick()
+close(921)
+check(was_closed(take(), 920), "closing the last terminal closes Projects even while its paired GitGraph is open")
+-- An unrelated manual GitGraph still keeps Projects open.
+panes = {
+    {pane = 930, kind = "plugin", block = PANEL, tab = 13},
+    {pane = 931, kind = "terminal", tab = 13},
+    {pane = 932, kind = "git", tab = 13},
+}
+focus(931)
+close(931)
+check(#take() == 0, "an unrelated manual GitGraph keeps Projects open")
+-- Parking the last terminal saves sidebar state and restores it when that terminal unparks.
+local saved_parks, restored_parks = {}, {}
+load({
+    is_companion = function(id) return id == 942 end,
+    on_park_close = function(_cx, panel, parked_pane, tab)
+        table.insert(saved_parks, {panel = panel, parked = parked_pane, tab = tab})
+        return {mode = "workspaces", had_git = true}
+    end,
+    on_unpark_restore = function(_cx, pane, saved)
+        table.insert(restored_parks, {pane = pane.pane, tab = pane.tab, saved = saved})
+    end,
+})
+panes = {
+    {pane = 940, kind = "plugin", block = PANEL, tab = 14},
+    {pane = 941, kind = "terminal", tab = 14},
+    {pane = 942, kind = "git", tab = 14},
+}
+tick()
+local p941 = find(941); p941.tab = nil; p941.parked = true
+focus(940)
+check(was_closed(take(), 940), "parking the last terminal still closes its Projects panel")
+check(#saved_parks == 1 and saved_parks[1].panel == 940 and saved_parks[1].parked == 941, "on_park_close captured parked terminal")
+check(#timers > 0, "polling stays active while a parked pane awaits restore")
+-- Unparking into a fresh tab without Projects triggers on_unpark_restore once.
+p941.parked = false; p941.tab = 15
+focus(941)
+check(#restored_parks == 1 and restored_parks[1].pane == 941 and restored_parks[1].tab == 15 and restored_parks[1].saved.had_git == true, "unparking restores sidebar state once")
+focus(941)
+check(#restored_parks == 1, "restore is one-shot")
+-- Unparking into a tab that ALREADY has a Projects panel does not duplicate it.
+panes = {
+    {pane = 950, kind = "plugin", block = PANEL, tab = 16},
+    {pane = 951, kind = "terminal", tab = 16},
+    {pane = 960, kind = "plugin", block = PANEL, tab = 17},
+    {pane = 961, kind = "terminal", tab = 17},
+}
+tick()
+local p951 = find(951); p951.tab = nil; p951.parked = true
+focus(950)
+check(was_closed(take(), 950), "parking second terminal closes its panel")
+p951.parked = false; p951.tab = 17
+focus(951)
+check(#restored_parks == 1, "unparking into a tab that already has Projects does not open a duplicate")
 print("Lone panel: " .. tostring(assertions) .. " assertions passed (no window)")
 '''.replace("__SOURCE__", source)
     with tempfile.TemporaryDirectory(prefix="lone-panel-") as directory:

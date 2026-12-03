@@ -1223,7 +1223,7 @@ end
 
 -- Actions ------------------------------------------------------------------------------------
 
-local SETTINGS = {"default", "icons", "archived", "ignored", "refresh", "update-auto", "update-auto-install", "update-check", "update-install", "update-copy", "shortcut-projects", "shortcut-search", "shortcut-settings", "keyboard", "keyconfig"}
+local SETTINGS = {"default", "icons", "archived", "ignored", "refresh", "update-auto", "update-auto-install", "update-check", "update-install", "update-copy", "shortcut-projects", "shortcut-git", "shortcut-search", "shortcut-settings", "keyboard", "keyconfig"}
 local function update_busy(snapshot: any): boolean
 	return snapshot.status == "checking" or snapshot.status == "installing"
 end
@@ -1459,6 +1459,24 @@ local function row_action(s: any, act: string, key: string)
 	elseif act == "ignore-source-folder…" and s.view == "discovered" and (p.root or "") ~= "" then confirm_ignore(s, p)
 	elseif act == "remove-project…" then confirm_remove(s, p) end
 end
+local function git_target_cwd(s: any): string
+	if s.mode == "workspaces" then
+		local ws_path = workspaces.selected_path(s)
+		if type(ws_path) == "string" and ws_path ~= "" then return ws_path end
+	end
+	if type(s.ctx_cwd) == "string" and s.ctx_cwd ~= "" then return s.ctx_cwd end
+	local row = s.rows[s.sel or ""]
+	if row and row.parent then row = s.rows[row.parent] end
+	if row and row.kind == "project" and row.ref then
+		local p = row.ref
+		if type(p.root) == "string" and p.root ~= "" then return p.root end
+		if type(p.folders) == "table" and type(p.folders[1]) == "string" and p.folders[1] ~= "" then return p.folders[1] end
+	end
+	if row and row.kind == "session" and row.ref and type(row.ref.cwd) == "string" and row.ref.cwd ~= "" then
+		return row.ref.cwd
+	end
+	return ""
+end
 action = function(s: any, act: string, value: string?)
 	if act == "dismiss-error" then s.error = nil; return end
 	if act == "preview-close" then close_preview(s); return end
@@ -1468,11 +1486,15 @@ action = function(s: any, act: string, value: string?)
 		toast(s, "info", "New chat cancelled")
 		return
 	end
+	if act == "open-git" then
+		s.cx:open("tern-projects://git?cwd=" .. fmt.pct(git_target_cwd(s)))
+		return
+	end
 	if act == "keyboard" or act == "keyconfig" then
 		s.settings_focus = act
 		s.cx:open("tern-projects://" .. act .. "?")
 		return
-	elseif act == "shortcut-copy" and (value == "projects" or value == "search" or value == "settings") then
+	elseif act == "shortcut-copy" and (value == "projects" or value == "git" or value == "search" or value == "settings") then
 		s.settings_focus = "shortcut-" .. value
 		copy(s, "plugin.tern-projects." .. value, "shortcut action ID")
 		return
@@ -1925,7 +1947,7 @@ local function settings_view(s: any): any
 	local archived = s.archived_total
 	local mod = if tern.runtime.os == "macos" then "cmd" else "ctrl"
 	local global_keys = {}
-	for _, sc in {{"projects", "Open Projects"}, {"search", "Search everywhere"}, {"settings", "Projects Settings"}} do
+	for _, sc in {{"projects", "Open Projects"}, {"git", "Open GitGraph"}, {"search", "Search everywhere"}, {"settings", "Projects Settings"}} do
 		table.insert(global_keys, ui.el("div", {key = sc[1], class = "tp-kbd-row"}, {
 			ui.el("span", {text = sc[2]}),
 			ui.el("div", {class = "tp-shortcut-controls"}, {

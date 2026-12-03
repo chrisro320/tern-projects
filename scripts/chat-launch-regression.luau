@@ -30,7 +30,7 @@ local function fixture()
 			-- Terminal-following events stay inert in this launch-only fixture; `f.followed` is the followed shell.
 			if path == "./lib/follow-cwd" then return {start = function() end, track = function() end, followed = function() return f.followed end} end
 			if path == "./lib/lone-panel" then return {start = function() end} end
-			if path == "./lib/git-dock" then return {start = function() end, is_paired = function() return false end, git_for = function() return nil end, root_for = function() return nil end, close_for_panel = function() return false end, auto_open = function() end, toggle = function() end} end
+			if path == "./lib/git-dock" then return {start = function() end, is_paired = function() return false end, git_for = function() return nil end, root_for = function() return nil end, is_dismissed = function() return false end, set_dismissed = function() end, seed_cwd = function() end, close_for_panel = function() return false end, auto_open = function() end, recheck = function() end, follow = function() end, toggle = function() end} end
 			return {}
 		end}, {__index = getfenv()})
 		setfenv(chunk, environment)

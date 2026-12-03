@@ -92,10 +92,11 @@ local function make_env(win_key)
     }
 
     git_repo_behavior = function(target)
-        if target == "/tmp/not-a-repo" then
+        if target == "/tmp/not-a-repo" or string.sub(target, 1, 12) == "/tmp/nogit/" then
             return nil, "not a git repository"
         end
-        return { root = target, branch = "main" }, nil
+        local root = string.match(target, "^(/repo/[^/]+)") or target
+        return { root = root, branch = "main" }, nil
     end
 
     git_open_behavior = function(repo, opts)
@@ -144,8 +145,10 @@ __SOURCE__
         opened = opened,
         set_focus = function(id) focused_id = id end,
         get_focus = function() return focused_id end,
+        set_repo_behavior = function(fn) git_repo_behavior = fn end,
         set_open_behavior = function(fn) git_open_behavior = fn end,
         set_layout = function(tab, l) layout_by_tab[tab] = l end,
+        git_open_raw = function(fn) cx.git.open = fn end,
     }
 end
 
@@ -225,6 +228,106 @@ table.insert(w1_reloaded.panes, { pane = w1_git, kind = "git", tab = 1, path = "
 w1_reloaded.tick()
 check(w1_reloaded.mod.git_for(w1_reloaded.cx, 102) == w1_git and w1_reloaded.mod.is_paired(w1_git), "reload restores paired GitGraph tracking")
 check(w1_reloaded.mod.close_for_panel(w1_reloaded.cx, 102) == true and w1_reloaded.find(w1_git) == nil, "close_for_panel closes paired GitGraph after reload")
+
+-- 8. Terminal cd following: same repo subdir is no-op, different repo switches, non-git hides silently,
+--    re-entering a repo reopens, and terminal focus is always preserved.
+local f = make_env("wFollow")
+table.insert(f.panes, { pane = 301, kind = "terminal", tab = 1, cwd = "/repo/alpha" })
+table.insert(f.panes, { pane = 302, kind = "plugin", block = PANEL, tab = 1, cwd = "/repo/alpha" })
+f.set_focus(302)
+f.tick()
+f.mod.auto_open(f.cx, 302, "/repo/alpha", 301)
+local fg1 = f.mod.git_for(f.cx, 302)
+check(fg1 ~= nil, "initial auto_open paired GitGraph for follow test")
+f.set_focus(301)
+local opens_before = #f.opened
+f.mod.follow(f.cx, 302, "/repo/alpha/sub/dir", 301)
+check(f.mod.git_for(f.cx, 302) == fg1 and #f.opened == opens_before and f.get_focus() == 301, "cd inside same repo keeps existing GitGraph and terminal focus")
+f.mod.follow(f.cx, 302, "/repo/beta", 301)
+local fg2 = f.mod.git_for(f.cx, 302)
+check(fg2 ~= nil and fg2 ~= fg1 and f.find(fg1) == nil and f.get_focus() == 301, "cd to another repo swaps GitGraph and preserves terminal focus")
+f.mod.follow(f.cx, 302, "/tmp/not-a-repo", 301)
+check(f.mod.git_for(f.cx, 302) == nil and f.find(fg2) == nil and #f.toasts == 0 and f.get_focus() == 301, "cd to non-git folder silently closes GitGraph without stealing focus")
+check(f.mod.is_dismissed(302) == false, "auto-closing on non-git folder does not mark panel dismissed")
+f.mod.follow(f.cx, 302, "/repo/alpha", 301)
+local fg3 = f.mod.git_for(f.cx, 302)
+check(fg3 ~= nil and f.get_focus() == 301, "cd back into a git repo silently reopens GitGraph below Projects")
+
+-- 9. Manual close or toggle-off marks panel dismissed so later cd/focus does not pop GitGraph back open.
+f.cx.layout:close(fg3)
+f.hooks.pane_closed({ pane = fg3 }, f.cx)
+check(f.mod.is_dismissed(302) == true, "manually closing paired GitGraph marks panel dismissed")
+f.mod.follow(f.cx, 302, "/repo/beta", 301)
+check(f.mod.git_for(f.cx, 302) == nil, "follow respects manual dismissal")
+f.mod.toggle(f.cx, 302, "/repo/beta", 301)
+local fg4 = f.mod.git_for(f.cx, 302)
+check(fg4 ~= nil and f.mod.is_dismissed(302) == false, "explicit toggle clears dismissal and reopens GitGraph")
+f.set_focus(301)
+f.mod.follow(f.cx, 302, "/repo/alpha", 301)
+local fg5 = f.mod.git_for(f.cx, 302)
+check(fg5 ~= nil and fg5 ~= fg4 and f.get_focus() == 301, "follow resumes after explicit toggle reopen")
+f.mod.toggle(f.cx, 302, "/repo/alpha", 301)
+check(f.mod.git_for(f.cx, 302) == nil and f.mod.is_dismissed(302) == true, "explicit toggle off marks panel dismissed")
+f.mod.follow(f.cx, 302, "/repo/beta", 301)
+check(f.mod.git_for(f.cx, 302) == nil, "follow respects toggle-off dismissal")
+
+-- 10. Async race: cd to non-git while git:open is in flight closes the stale newly spawned GitGraph.
+local r = make_env("wRace")
+table.insert(r.panes, { pane = 401, kind = "terminal", tab = 1, cwd = "/tmp/not-a-repo" })
+table.insert(r.panes, { pane = 402, kind = "plugin", block = PANEL, tab = 1, cwd = "/tmp/not-a-repo" })
+r.set_focus(401)
+r.tick()
+local deferred_open = nil
+r.git_open_raw(function(_, repo, opts)
+    return {
+        next = function(_, fn)
+            deferred_open = function()
+                next_id += 1
+                local gid = next_id
+                table.insert(r.panes, { pane = gid, kind = "git", tab = 1, path = repo.root })
+                fn(gid, nil, r.cx)
+                return gid
+            end
+        end,
+    }
+end)
+r.mod.follow(r.cx, 402, "/repo/alpha", 401)
+check(deferred_open ~= nil, "in-flight git:open captured")
+r.mod.follow(r.cx, 402, "/tmp/not-a-repo", 401)
+local stale_gid = deferred_open()
+check(r.find(stale_gid) == nil and r.mod.git_for(r.cx, 402) == nil, "superseded git:open closes its stale pane instead of leaking")
+check(r.get_focus() == 401, "focus restored to terminal after superseded open")
+
+-- 11. In-place repo upgrade (e.g. `task init` / `git init` without changing cwd):
+--     recheck detects the new repo and opens GitGraph while keeping terminal focus;
+--     already-paired or manually dismissed panels are skipped with zero repo lookups.
+local u = make_env("wInit")
+table.insert(u.panes, { pane = 501, kind = "terminal", tab = 1, cwd = "/work/proj" })
+table.insert(u.panes, { pane = 502, kind = "plugin", block = PANEL, tab = 1, cwd = "/work/proj" })
+u.set_focus(501)
+u.tick()
+local initialized, repo_calls = false, 0
+u.set_repo_behavior(function(target)
+    repo_calls += 1
+    if initialized then return { root = target, branch = "main" }, nil end
+    return nil, "not a git repository"
+end)
+u.mod.auto_open(u.cx, 502, "/work/proj", 501, 501)
+check(u.mod.git_for(u.cx, 502) == nil and #u.toasts == 0, "before task init: non-git stays silent")
+u.mod.recheck(u.cx, 502, "/work/proj", 501)
+check(u.mod.git_for(u.cx, 502) == nil, "recheck before init stays silent")
+initialized = true
+u.mod.recheck(u.cx, 502, "/work/proj", 501)
+local ug1 = u.mod.git_for(u.cx, 502)
+check(ug1 ~= nil and u.get_focus() == 501, "after task init: recheck opens GitGraph below Projects and preserves focus")
+local calls_when_paired = repo_calls
+u.mod.recheck(u.cx, 502, "/work/proj", 501)
+check(repo_calls == calls_when_paired, "recheck is a zero-cost no-op once paired")
+u.cx.layout:close(ug1)
+u.hooks.pane_closed({ pane = ug1 }, u.cx)
+local calls_when_dismissed = repo_calls
+u.mod.recheck(u.cx, 502, "/work/proj", 501)
+check(repo_calls == calls_when_dismissed and u.mod.git_for(u.cx, 502) == nil, "recheck respects manual dismissal")
 
 print("Git dock: " .. tostring(assertions) .. " assertions passed (no window)")
 '''.replace("__SOURCE__", source)

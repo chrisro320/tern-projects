@@ -128,6 +128,30 @@ table.insert(panes, {pane = 400, kind = "plugin", block = PANEL, tab = 3, cwd = 
 focused = 400
 refresh(400)
 check(only(take(), 400, 8, "/f"), "a terminal focused before the panel opened is followed")
+-- Optional listener receives (cx, panel, from, cwd, reason) for focus/cwd/refresh when cwd is known.
+local heard = {}
+follow.start(function(_cx, panel, from, cwd, reason)
+    table.insert(heard, {panel = panel, from = from.pane, cwd = cwd, reason = reason})
+end)
+hooks.cwd({pane = 8, path = "/f/sub"}, cx)
+check(#heard == 1 and heard[1].panel == 400 and heard[1].from == 8 and heard[1].cwd == "/f/sub" and heard[1].reason == "cwd", "listener receives cwd reason")
+focus(7)
+check(#heard == 2 and heard[2].from == 7 and heard[2].cwd == "/e" and heard[2].reason == "focus", "listener receives focus reason")
+find(7).cwd = ""
+refresh(400)
+check(#heard == 2, "listener is not called when folder is unknown")
+find(7).cwd = "/e"
+refresh(400)
+check(#heard == 3 and heard[3].reason == "refresh" and heard[3].cwd == "/e", "listener receives refresh reason")
+take()
+hooks.command_finished({pane = 7, line = "task init", status = 0, took_ms = 50}, cx)
+check(#heard == 4 and heard[4].reason == "command" and heard[4].cwd == "/e" and #take() == 0, "command_finished notifies listener without re-sending panel IPC")
+hooks.command_finished({pane = 8, line = "task init", status = 0, took_ms = 50}, cx)
+check(#heard == 4, "command_finished from non-followed terminal is ignored")
+hooks.agent_finished({pane = 7, result = "done"}, cx)
+check(#heard == 5 and heard[5].reason == "agent" and heard[5].cwd == "/e", "agent_finished(done) notifies listener")
+hooks.agent_finished({pane = 7, result = "failed"}, cx)
+check(#heard == 5, "agent_finished(failed) does not notify listener")
 print("Follow cwd: " .. tostring(assertions) .. " assertions passed (no terminal or window)")
 '''.replace("__SOURCE__", source)
     with tempfile.TemporaryDirectory(prefix="follow-cwd-") as directory:

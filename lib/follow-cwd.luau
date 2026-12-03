@@ -6,15 +6,17 @@ local KIND = "tern-projects.panel"
 -- Tab id -> its last focused shell, recorded whether or not the tab has a panel yet.
 local last: {[number]: number} = {}
 local loaded = false
+local on_cwd: ((any, number, any, string, string) -> ())? = nil
 
 local function shell(p: any): boolean
 	return p ~= nil and p.tab ~= nil and (p.kind == "terminal" or p.kind == "agent")
 end
 -- The followed shell itself goes too, even with no known folder: chats open beside it (blocks/panel.luau).
-local function send(cx: any, panel: number, from: any, cwd: any)
+local function send(cx: any, panel: number, from: any, cwd: any, reason: string)
 	cx.session:event(panel, {ev = "action", id = "main", act = "follow-pane", value = string.format("%.0f", from.pane)})
 	if type(cwd) == "string" and cwd ~= "" then
 		cx.session:event(panel, {ev = "action", id = "main", act = "follow-cwd", value = cwd})
+		if on_cwd ~= nil then on_cwd(cx, panel, from, cwd, reason) end
 	end
 end
 -- The focused shell when it is in the panel's tab (it may have moved there without a new focus),
@@ -51,7 +53,8 @@ function M.followed(cx: any, panel: number): number?
 	return nil
 end
 
-function M.start()
+function M.start(listener: ((any, number, any, string, string) -> ())?)
+	if listener ~= nil then on_cwd = listener end
 	if loaded then return end
 	loaded = true
 	tern.on("focus", function(ev: any, cx: any)
@@ -63,7 +66,7 @@ function M.start()
 		last[focused.tab] = focused.pane
 		-- Sent even when unchanged: the panel may have been retargeted from another pane meanwhile.
 		for _, p in panes do
-			if p.block == KIND and p.tab == focused.tab then send(cx, p.pane, focused, focused.cwd) end
+			if p.block == KIND and p.tab == focused.tab then send(cx, p.pane, focused, focused.cwd, "focus") end
 		end
 	end)
 	tern.on("cwd", function(ev: any, cx: any)
@@ -72,8 +75,28 @@ function M.start()
 		for _, p in panes do
 			if p.block == KIND then
 				local from = source(cx, panes, p)
-				if from and from.pane == ev.pane then send(cx, p.pane, from, ev.path) end
+				if from and from.pane == ev.pane then send(cx, p.pane, from, ev.path, "cwd") end
 			end
+		end
+	end)
+	local function notify_activity(ev: any, cx: any, reason: string)
+		if not cx or on_cwd == nil then return end
+		local panes = cx.session:panes()
+		for _, p in panes do
+			if p.block == KIND then
+				local from = source(cx, panes, p)
+				if from and from.pane == ev.pane and type(from.cwd) == "string" and from.cwd ~= "" then
+					on_cwd(cx, p.pane, from, from.cwd, reason)
+				end
+			end
+		end
+	end
+	tern.on("command_finished", function(ev: any, cx: any)
+		notify_activity(ev, cx, "command")
+	end)
+	tern.on("agent_finished", function(ev: any, cx: any)
+		if ev and ev.result == "done" then
+			notify_activity(ev, cx, "agent")
 		end
 	end)
 	-- Refresh asks again, so a missed change or a reload never leaves the panel on an old folder.
@@ -83,7 +106,7 @@ function M.start()
 		for _, p in panes do
 			if p.pane == link.pane and p.block == KIND then
 				local from = source(cx, panes, p)
-				if from then send(cx, p.pane, from, from.cwd) end
+				if from then send(cx, p.pane, from, from.cwd, "refresh") end
 			end
 		end
 		return {handled = true}

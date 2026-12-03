@@ -16,6 +16,8 @@ export type DockEntry = {
 local by_panel: { [number]: DockEntry } = {}
 local by_git: { [number]: DockEntry } = {}
 local pending_panel: { [number]: number } = {}
+local last_cwd: { [number]: string } = {}
+local dismissed: { [number]: boolean } = {}
 local open_seq = 0
 local loaded = false
 local kv_loaded = false
@@ -148,17 +150,39 @@ function M.git_for(cx: any, panel_id: number?): number?
 	return if entry then entry.git else nil
 end
 
--- Closes the GitGraph paired with `panel_id`, if any. Returns true if one was closed.
-function M.close_for_panel(cx: any, panel_id: number?): boolean
-	if panel_id == nil or not cx or not cx.session then return false end
-	prune(cx)
-	local entry = by_panel[panel_id]
-	if entry == nil then return false end
+-- Closes `entry`'s GitGraph pane and clears its pairing without touching `pending_panel`.
+local function close_entry(cx: any, entry: DockEntry)
 	remove_pair(entry)
 	save_kv(cx)
 	if find_pane(cx, entry.git) ~= nil then
 		cx.layout:close(entry.git)
 	end
+end
+
+-- True when the user manually closed/toggled off GitGraph for `panel_id`.
+function M.is_dismissed(panel_id: number?): boolean
+	return panel_id ~= nil and dismissed[panel_id] == true
+end
+
+function M.set_dismissed(panel_id: number?, flag: boolean)
+	if panel_id == nil then return end
+	dismissed[panel_id] = if flag then true else nil
+end
+
+function M.seed_cwd(panel_id: number?, cwd: string?)
+	if panel_id == nil or type(cwd) ~= "string" or cwd == "" then return end
+	last_cwd[panel_id] = cwd
+end
+
+-- Closes the GitGraph paired with `panel_id`, if any, and cancels any in-flight open.
+function M.close_for_panel(cx: any, panel_id: number?): boolean
+	if panel_id == nil then return false end
+	pending_panel[panel_id] = nil
+	if not cx or not cx.session then return false end
+	prune(cx)
+	local entry = by_panel[panel_id]
+	if entry == nil then return false end
+	close_entry(cx, entry)
 	return true
 end
 
@@ -201,7 +225,16 @@ local function resolve_target(cx: any, target_cwd: string?, fallback_pane: numbe
 	return nil, nil
 end
 
-local function open_below(cx: any, panel_pane: number, target_cwd: string?, fallback_pane: number?, opts: { silent: boolean?, focus_git: boolean?, toggle_if_same: boolean?, return_focus: number? })
+type OpenOpts = {
+	silent: boolean?,
+	focus_git: boolean?,
+	toggle_if_same: boolean?,
+	close_on_non_git: boolean?,
+	preserve_focus: boolean?,
+	return_focus: number?,
+}
+
+local function open_below(cx: any, panel_pane: number, target_cwd: string?, fallback_pane: number?, opts: OpenOpts)
 	if not cx or not cx.session then return end
 	prune(cx)
 	local panel = find_pane(cx, panel_pane)
@@ -235,9 +268,11 @@ local function open_below(cx: any, panel_pane: number, target_cwd: string?, fall
 
 	cx.git:repo(target):next(function(repo: any, err: any, cx2: any)
 		if pending_panel[panel_pane] ~= seq then return end
-		pending_panel[panel_pane] = nil
 		if err ~= nil or repo == nil then
-			if not opts.silent then
+			pending_panel[panel_pane] = nil
+			if opts.close_on_non_git then
+				M.close_for_panel(cx2, panel_pane)
+			elseif not opts.silent then
 				cx2:toast("info", "Not a Git repository", label)
 			end
 			return
@@ -245,6 +280,7 @@ local function open_below(cx: any, panel_pane: number, target_cwd: string?, fall
 
 		local live_panel = find_pane(cx2, panel_pane)
 		if live_panel == nil or live_panel.tab ~= tab then
+			pending_panel[panel_pane] = nil
 			return
 		end
 
@@ -254,11 +290,14 @@ local function open_below(cx: any, panel_pane: number, target_cwd: string?, fall
 			local existing_git = find_pane(cx2, existing.git)
 			if existing_git ~= nil and existing_git.tab == tab then
 				if opts.toggle_if_same and (existing.root == repo_root or repo_root == "") then
-					M.close_for_panel(cx2, panel_pane)
+					pending_panel[panel_pane] = nil
+					dismissed[panel_pane] = true
+					close_entry(cx2, existing)
 					pcall(function() cx2.layout:focus(panel_pane) end)
 					return
 				end
 				if existing.root == repo_root then
+					pending_panel[panel_pane] = nil
 					-- Already docked below Projects for this repo; just ensure stacking & focus.
 					if not is_directly_below(cx2, tab, panel_pane, existing.git) then
 						pcall(function() cx2.layout:move(existing.git, panel_pane, "down", { focus = opts.focus_git == true }) end)
@@ -268,11 +307,26 @@ local function open_below(cx: any, panel_pane: number, target_cwd: string?, fall
 					end
 					return
 				end
-				-- Retargeting to a different repo: close the old paired GitGraph first.
-				M.close_for_panel(cx2, panel_pane)
+				-- Retargeting to a different repo: close the old paired GitGraph first, keeping `seq` active.
+				close_entry(cx2, existing)
 			else
 				remove_pair(existing)
 				save_kv(cx2)
+			end
+		end
+
+		-- Capture focus right before focusing panel_pane so follow/unpark restores where the user actually is.
+		local target_focus: number? = opts.return_focus
+		if target_focus == nil and opts.preserve_focus then
+			target_focus = cx2.session:focused()
+		end
+
+		local function restore_focus(cx_now: any)
+			if opts.focus_git then return end
+			if target_focus ~= nil and find_pane(cx_now, target_focus) ~= nil then
+				pcall(function() cx_now.layout:focus(target_focus) end)
+			elseif find_pane(cx_now, panel_pane) ~= nil then
+				pcall(function() cx_now.layout:focus(panel_pane) end)
 			end
 		end
 
@@ -284,9 +338,26 @@ local function open_below(cx: any, panel_pane: number, target_cwd: string?, fall
 
 		cx2.layout:focus(panel_pane)
 		cx2.git:open(repo, { how = "below" }):next(function(git_pane: any, err2: any, cx3: any)
+			if pending_panel[panel_pane] ~= seq then
+				-- Superseded or cancelled while git:open was in flight: close any newly spawned pane.
+				if err2 == nil and type(git_pane) == "number" and not preexisting[git_pane] and git_pane ~= panel_pane and find_pane(cx3, git_pane) ~= nil then
+					pcall(function() cx3.layout:close(git_pane) end)
+				end
+				if pending_panel[panel_pane] == nil and not opts.focus_git and target_focus ~= nil and target_focus ~= panel_pane and find_pane(cx3, target_focus) ~= nil then
+					if cx3.session:focused() == panel_pane then
+						pcall(function() cx3.layout:focus(target_focus) end)
+					end
+				end
+				return
+			end
+			pending_panel[panel_pane] = nil
+
 			if err2 ~= nil or type(git_pane) ~= "number" then
 				if not opts.silent then
 					cx3:toast("error", "Could not open GitGraph", if err2 ~= nil then tostring(err2) else "Tern did not open GitGraph.")
+				end
+				if target_focus ~= nil then
+					restore_focus(cx3)
 				end
 				return
 			end
@@ -297,6 +368,9 @@ local function open_below(cx: any, panel_pane: number, target_cwd: string?, fall
 			end
 			if preexisting[git_pane] then
 				-- Tern focused an already-open independent GitGraph; do not hijack or move it.
+				if not opts.focus_git and target_focus ~= nil then
+					restore_focus(cx3)
+				end
 				return
 			end
 
@@ -310,10 +384,8 @@ local function open_below(cx: any, panel_pane: number, target_cwd: string?, fall
 
 			if opts.focus_git then
 				pcall(function() cx3.layout:focus(git_pane) end)
-			elseif opts.return_focus ~= nil and find_pane(cx3, opts.return_focus) ~= nil then
-				pcall(function() cx3.layout:focus(opts.return_focus) end)
 			else
-				pcall(function() cx3.layout:focus(panel_pane) end)
+				restore_focus(cx3)
 			end
 		end)
 	end)
@@ -322,15 +394,63 @@ end
 -- Silently opens native GitGraph below a newly opened Projects panel when the folder is a Git repo.
 -- Keeps focus on `return_focus` (if provided) or on Projects so opening/restoring feels seamless.
 function M.auto_open(cx: any, panel_pane: number, target_cwd: string?, fallback_pane: number?, return_focus: number?)
+	dismissed[panel_pane] = nil
+	if type(target_cwd) == "string" and target_cwd ~= "" then
+		last_cwd[panel_pane] = target_cwd
+	end
 	open_below(cx, panel_pane, target_cwd, fallback_pane, { silent = true, focus_git = false, toggle_if_same = false, return_focus = return_focus })
 end
 
--- Explicit toggle/retarget from the Projects Git button or `Projects: Git` command:
+-- Re-checks an unpaired, non-dismissed Projects panel to detect in-place repo initialization
+-- (e.g. `task init` / `git init` in the same folder without changing cwd). No-op when already paired.
+function M.recheck(cx: any, panel_pane: number?, target_cwd: string?, fallback_pane: number?)
+	if panel_pane == nil or not cx or not cx.session then return end
+	if dismissed[panel_pane] or pending_panel[panel_pane] ~= nil then return end
+	prune(cx)
+	if by_panel[panel_pane] ~= nil then return end
+	if type(target_cwd) ~= "string" or target_cwd == "" then return end
+	last_cwd[panel_pane] = target_cwd
+	open_below(cx, panel_pane, target_cwd, fallback_pane, {
+		silent = true,
+		focus_git = false,
+		toggle_if_same = false,
+		close_on_non_git = false,
+		preserve_focus = true,
+	})
+end
+
+-- Follows the tab's terminal/agent cwd: switches GitGraph on repo change, silently closes it when
+-- entering a non-Git folder, preserves focus on the user's terminal, and respects manual dismissal.
+function M.follow(cx: any, panel_pane: number?, target_cwd: string?, fallback_pane: number?)
+	if panel_pane == nil or type(target_cwd) ~= "string" or target_cwd == "" then return end
+	if dismissed[panel_pane] then return end
+	if last_cwd[panel_pane] == target_cwd then
+		-- Same folder with no GitGraph yet: recheck in case the folder was upgraded into a repo.
+		M.recheck(cx, panel_pane, target_cwd, fallback_pane)
+		return
+	end
+	last_cwd[panel_pane] = target_cwd
+	open_below(cx, panel_pane, target_cwd, fallback_pane, {
+		silent = true,
+		focus_git = false,
+		toggle_if_same = false,
+		close_on_non_git = true,
+		preserve_focus = true,
+	})
+end
+
+-- Explicit toggle/retarget from the `Projects: Git` command:
 -- - If Projects is open in this tab: opens GitGraph below it (or retargets to a new repo, or closes
---   the paired GitGraph when clicking again on the same repo).
+--   the paired GitGraph when invoked again on the same repo).
 -- - If no Projects panel is open: opens GitGraph with native `"default"` placement.
 function M.toggle(cx: any, panel_pane: number?, target_cwd: string?, fallback_pane: number?)
 	if panel_pane ~= nil then
+		dismissed[panel_pane] = nil
+		if type(target_cwd) == "string" and target_cwd ~= "" then
+			last_cwd[panel_pane] = target_cwd
+		else
+			last_cwd[panel_pane] = nil
+		end
 		open_below(cx, panel_pane, target_cwd, fallback_pane, { silent = false, focus_git = true, toggle_if_same = true })
 		return
 	end
@@ -373,6 +493,8 @@ function M.start(kind: string?)
 		local id = ev and ev.pane
 		if type(id) ~= "number" then return end
 		pending_panel[id] = nil
+		last_cwd[id] = nil
+		dismissed[id] = nil
 		local as_panel = by_panel[id]
 		if as_panel ~= nil then
 			-- Projects closed (manually, via shortcut, or by lone-panel): close its paired GitGraph too.
@@ -385,6 +507,8 @@ function M.start(kind: string?)
 		end
 		local as_git = by_git[id]
 		if as_git ~= nil then
+			-- User closed the paired GitGraph directly: don't auto-reopen it on later terminal cd/focus.
+			dismissed[as_git.panel] = true
 			remove_pair(as_git)
 			save_kv(cx)
 		end
@@ -399,7 +523,12 @@ function M.start(kind: string?)
 			if entry.tab == tab then table.insert(gone, entry) end
 		end
 		if #gone > 0 then
-			for _, entry in gone do remove_pair(entry) end
+			for _, entry in gone do
+				pending_panel[entry.panel] = nil
+				last_cwd[entry.panel] = nil
+				dismissed[entry.panel] = nil
+				remove_pair(entry)
+			end
 			save_kv(cx)
 		end
 	end)

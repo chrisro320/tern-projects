@@ -12,10 +12,8 @@ local unpct = fmt.unpct
 local pct = fmt.pct
 require("./lib/workspace-agents").start()
 local follow = require("./lib/follow-cwd")
-follow.start()
 local lone_panel = require("./lib/lone-panel")
 local git_dock = require("./lib/git-dock")
-
 local KIND = "tern-projects.panel"
 local WIDTH = 56
 -- The window's width in cells, from the last side panel's reported width: it turns WIDTH into the share a new
@@ -30,6 +28,14 @@ local last_mode: { [number]: string } = {}
 local prev_focus: { [number]: number } = {}
 
 git_dock.start(KIND)
+follow.start(function(cx: any, panel: number, from: any, cwd: string, reason: string)
+	local from_pane = if from then from.pane else nil
+	if reason == "cwd" or reason == "focus" then
+		git_dock.follow(cx, panel, cwd, from_pane)
+	elseif reason == "command" or reason == "agent" or reason == "refresh" then
+		git_dock.recheck(cx, panel, cwd, from_pane)
+	end
+end)
 
 -- Look a pane up through the window's pane list: cx.session:pane(id) can return nil for a live pane.
 local function find_pane(cx: SessionContext, id: number?): PaneInfo?
@@ -78,7 +84,7 @@ local function width_share(node: any, pane: number): number?
 	return nil
 end
 
-local open_panel: (cx: SessionContext, target: PaneInfo?, mode: string, opts: { focus: boolean?, open_git: boolean?, git_cwd: string?, return_focus: number? }) -> ()
+local open_panel: (cx: SessionContext, target: PaneInfo?, mode: string, opts: { focus: boolean?, open_git: boolean?, git_cwd: string?, git_dismissed: boolean?, return_focus: number? }) -> ()
 
 -- Toggle or open the projects panel in `mode` for the current tab.
 local function toggle(cx: SessionContext, mode: string)
@@ -132,6 +138,9 @@ local function toggle(cx: SessionContext, mode: string)
 		if f ~= panel then
 			prev_focus[panel] = f :: number
 			follow.track(fi)
+			if new_cwd ~= "" then
+				git_dock.follow(cx, panel, new_cwd, f)
+			end
 		end
 		return
 	end
@@ -139,7 +148,7 @@ local function toggle(cx: SessionContext, mode: string)
 	open_panel(cx, fi, mode, { focus = true, open_git = true })
 end
 
-open_panel = function(cx: SessionContext, target: PaneInfo?, mode: string, opts: { focus: boolean?, open_git: boolean?, git_cwd: string?, return_focus: number? })
+open_panel = function(cx: SessionContext, target: PaneInfo?, mode: string, opts: { focus: boolean?, open_git: boolean?, git_cwd: string?, git_dismissed: boolean?, return_focus: number? })
 	if target == nil or target.tab == nil then return end
 	local tab = target.tab
 	local f = target.pane
@@ -173,6 +182,10 @@ open_panel = function(cx: SessionContext, target: PaneInfo?, mode: string, opts:
 	if opts.open_git ~= false then
 		local git_cwd = if type(opts.git_cwd) == "string" and opts.git_cwd ~= "" then opts.git_cwd else new_cwd
 		git_dock.auto_open(cx, new_pane, git_cwd, f, opts.return_focus)
+	elseif opts.git_dismissed then
+		git_dock.set_dismissed(new_pane, true)
+	elseif new_cwd ~= "" then
+		git_dock.seed_cwd(new_pane, new_cwd)
 	end
 
 	-- A new panel reports its first width once (blocks/panel.luau). It teaches the window's width to the next
@@ -213,6 +226,7 @@ lone_panel.start({
 			mode = last_mode[panel] or "projects",
 			had_git = git_id ~= nil,
 			git_root = git_dock.root_for(cx, panel),
+			git_dismissed = git_dock.is_dismissed(panel),
 		}
 		git_dock.close_for_panel(cx, panel)
 		return saved
@@ -224,6 +238,7 @@ lone_panel.start({
 			focus = false,
 			open_git = saved.had_git == true,
 			git_cwd = saved.git_root,
+			git_dismissed = saved.git_dismissed == true,
 			return_focus = pane_info.pane,
 		})
 	end,

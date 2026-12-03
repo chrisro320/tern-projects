@@ -54,14 +54,31 @@
 		.sf-item-label { flex: 0 1 auto; max-width: 60%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 		.sf-item-detail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
 		.sf-item-value { flex: none; margin-left: auto; }
+		/* A tree: every row keeps the project chevron's slot; a workspace holding agents or forks draws it. */
+		&::before {
+			content: "";
+			flex: none;
+			width: 5px;
+			height: 5px;
+			margin: 0 0 0 1px;
+			border-right: 1.5px solid transparent;
+			border-bottom: 1.5px solid transparent;
+			transform: rotate(-45deg);
+			transition: transform 160ms var(--ease);
+		}
+		&[data-role$="-open"]::before, &[data-role$="-folded"]::before { border-color: var(--t3); }
+		&[data-role$="-open"]::before { transform: rotate(45deg) translate(-1px, -1px); }
 	}
-	[data-role="tern-projects.rows"] .sf-item[data-role="tern-projects.ws-row-1"] { padding-left: 22px; }
-	[data-role="tern-projects.rows"] .sf-item[data-role="tern-projects.ws-row-2"] { padding-left: 38px; }
-	[data-role="tern-projects.rows"] .sf-item[data-role="tern-projects.ws-row-3"] { padding-left: 54px; }
+	/* Each level's chevron sits under its parent's icon; group actions line up with the workspace icons. */
+	[data-role="tern-projects.rows"] .sf-item[data-role^="tern-projects.ws-row-1"] { padding-left: 22px; }
+	[data-role="tern-projects.rows"] .sf-item[data-role^="tern-projects.ws-row-2"],
+	[data-role="tern-projects.rows"] .sf-item[data-role="tern-projects.more-ws"] { padding-left: 38px; }
+	[data-role="tern-projects.rows"] .sf-item[data-role^="tern-projects.ws-row-3"] { padding-left: 54px; }
 	[data-role="tern-projects.rows"] {
 		.sf-t-warning { color: var(--warn); }
 		.sf-t-accent { color: var(--accent); }
 		.sf-t-error { color: var(--bad); }
+		.sf-t-success { color: var(--ok); }
 	}
 	[data-role="tern-projects.workspace-path"] { font: 12px var(--mono); overflow-wrap: anywhere; }
 	.tp-row { display: flex; align-items: center; gap: 6px; }
@@ -225,8 +242,8 @@
 		.sf-item[data-role="tern-projects.child"],
 		.sf-item[data-role="tern-projects.child-note"],
 		.sf-item[data-role="tern-projects.more"] { padding-left: 22px; }
-		.sf-item[data-role="tern-projects.more"] .sf-item-label { color: var(--t2); font-size: 12.5px; }
-		.sf-item[data-role="tern-projects.more"] .sf-item-ic { color: var(--t3); }
+		.sf-item[data-role^="tern-projects.more"] .sf-item-label { color: var(--t2); font-size: 12.5px; }
+		.sf-item[data-role^="tern-projects.more"] .sf-item-ic { color: var(--t3); }
 		.sf-item[data-role="tern-projects.note"],
 		.sf-item[data-role="tern-projects.child-note"] { opacity: 1; }
 		.sf-item[data-role="tern-projects.note"] .sf-item-label,

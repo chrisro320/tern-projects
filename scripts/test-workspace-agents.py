@@ -75,7 +75,7 @@ check(next(hooks) == nil, "missing capability cannot activate tracking through a
 store["workspace-availability:v1"] = {available = true}
 link_handler({url = "tern-projects://workspace?nonce=fixture", pane = 4}, cx)
 check(hooks.agent_state ~= nil and hooks.agent_finished ~= nil and timers == 0, "a detected Workspaces view lazily subscribes without a startup timer")
-check(bridge.snapshot(cx)[1].state == "idle", "unknown finished result must be idle")
+check(bridge.snapshot(cx)[1].state == "exited", "an exited agent pane without a finish event shows exited, not a guessed result")
 check(not bridge.snapshot(cx)[1].live, "exited pane is not a live agent")
 check(#bridge.snapshot(cx) == 1, "ordinary terminal panes are not agents")
 hooks.agent_finished({pane = 1, result = "done"}, cx)
@@ -86,7 +86,7 @@ focused = 1
 hooks.focus({pane = 1, tab = 10}, cx)
 focused = 2
 bridge = reload_bridge()
-check(bridge.snapshot(cx)[1].state == "idle", "focus acknowledgement is persisted across reload")
+check(bridge.snapshot(cx)[1].state == "exited" and store["workspace-results:v1"]["1"] == nil, "a seen result is dropped and stays dropped across reload")
 pane.exited = 7
 hooks.agent_finished({pane = 1, result = "exited"}, cx)
 check(bridge.snapshot(cx)[1].state == "failed", "nonzero native exit is failed")
@@ -109,24 +109,41 @@ focused = 3 -- The agent's tab is shown, but its other split has focus.
 for _, result in {"done", "failed"} do
     pane.exited = if result == "failed" then 7 else 0
     hooks.agent_finished({pane = 1, result = result}, cx)
-    check(store["workspace-results:v1"]["1"].state == "idle", "finish in an already shown tab is acknowledged immediately")
+    check(store["workspace-results:v1"]["1"] == nil, "finish in an already shown tab is seen and dropped immediately")
     focused = 2
     bridge = reload_bridge()
-    check(bridge.snapshot(cx)[1].state == "idle", "already-shown acknowledgement survives reload")
+    check(bridge.snapshot(cx)[1].state == "exited", "already-shown acknowledgement survives reload")
     focused = 3
 end
-store["workspace-results:v1"]["1"].state = "done"
-check(bridge.snapshot(cx)[1].state == "idle", "publishing also acknowledges an already shown result")
+store["workspace-results:v1"]["1"] = {pane = 1, cwd = pane.cwd, state = "done", tab = 10}
+check(bridge.snapshot(cx)[1].state == "exited" and store["workspace-results:v1"]["1"] == nil, "publishing also acknowledges an already shown result")
 focused = 2
 bridge = reload_bridge()
-check(bridge.snapshot(cx)[1].state == "idle", "publish acknowledgement is persisted across reload")
+check(bridge.snapshot(cx)[1].state == "exited", "publish acknowledgement is persisted across reload")
 focused = 3
 pane_present = false -- Successful commands may auto-close before agent_finished.
 hooks.agent_finished({pane = 1, result = "done"}, cx)
-check(store["workspace-results:v1"]["1"].state == "idle", "auto-closed result remembers its already-shown tab")
+check(store["workspace-results:v1"]["1"] == nil, "an auto-closed result in its already-shown tab is dropped")
 focused = 2
 bridge = reload_bridge()
-check(bridge.snapshot(cx)[1].state == "idle", "auto-close acknowledgement survives reload")
+check(#bridge.snapshot(cx) == 0, "an auto-closed, already-seen agent leaves no row")
+-- Closing records nothing of its own; old idle records go on load, a closed pane's result with its tab.
+pane_present = true; pane.exited = 0 -- Tern may still list a pane while it reports the close.
+hooks.agent_finished({pane = 1, result = "closed"}, cx)
+check(store["workspace-results:v1"]["1"] == nil, "closing an agent without an unseen result leaves no record")
+pane_present = false
+store["workspace-results:v1"] = {
+    ["7"] = {pane = 7, cwd = "/mount/test", state = "idle", tab = 10},
+    ["8"] = {pane = 8, cwd = "/mount/test", state = "done", tab = 10},
+    ["9"] = {pane = 9, cwd = "/mount/test", state = "done", tab = 99},
+}
+local rows = bridge.snapshot(cx)
+check(store["workspace-results:v1"]["7"] == nil, "stored idle records are pruned")
+check(#rows == 2 and rows[1].pane == 8 and rows[1].closed and not rows[1].live, "an unseen result of a closed pane stays, even for a tab another window holds")
+hooks.tab_closed({tab = 99}, cx)
+check(store["workspace-results:v1"]["9"] == nil and store["workspace-results:v1"]["8"] ~= nil, "closing a tab drops only its closed panes' results")
+link_handler({url = "tern-projects://workspace?focus=8", pane = 4}, cx)
+check(store["workspace-results:v1"]["8"] == nil and #bridge.snapshot(cx) == 0, "clicking a closed pane's result clears it")
 pane_present = true; pane.exited = nil
 for _, harness in {"codex", "claude", "pi", "opencode", "cursor", "custom-agent"} do
     active = {{pane = 1, cwd = pane.cwd, state = "working", harness = harness}}
@@ -143,6 +160,7 @@ hooks.agent_state({pane = 1, new = "waiting_input"}, cx)
 hooks.agent_finished({pane = 1, result = "done"}, cx)
 hooks.focus({pane = 1, tab = 10}, cx)
 hooks.pane_closed({pane = 1}, cx)
+hooks.tab_closed({tab = 10}, cx)
 check(reads == idle_reads and scans == idle_scans, "removal makes all previously installed event handlers inert")
 print("Workspace agent bridge: " .. tostring(assertions) .. " assertions passed (no model or network)")
 '''.replace("__SOURCE__", source)

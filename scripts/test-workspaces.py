@@ -353,10 +353,24 @@ workspaces.library_changed(s); flush()
 s.workspaces.locations["/mount/other/sub"] = "/mount/other/sub"
 s.workspaces.agents = {{pane = 99, cwd = "/mount/other/sub", state = "waiting_input", live = true, title = "mock"}}
 check(has_text(view(s), "Waiting for you") and has_text(view(s), "mock"), "agents also render under unassigned checkouts, named by their title")
-for state, label in {working = "Working", idle = "Idle", done = "Done", failed = "Failed"} do
+for state, label in {working = "Working", idle = "Idle", done = "Done", failed = "Failed", exited = "Exited"} do
     s.workspaces.agents[1].state = state
     check(has_text(view(s), label), "agent state labels are English-only")
 end
+s.workspaces.agents[1].state = "done"; s.workspaces.agents[1].closed = true
+check(has_text(view(s), "Done · closed"), "a closed pane's unseen result says its tab is closed")
+s.workspaces.agents[1].closed = nil
+-- A workspace holding an agent folds on click like a folder; its actions stay on right-click.
+s.workspaces.agents[1].state = "waiting_input"
+local folding_key, folded_agent = "checkout:unassigned:/tmp/ws-test/other:other", "agent:unassigned:/tmp/ws-test/other:99"
+workspace_action(s, "fold", "other")
+local folding_row = nil
+for _, n in view(s) do if n.props.key == folding_key then folding_row = n end end
+check(s.workspaces.rows[folded_agent] == nil and folding_row.props.role == "tern-projects.ws-row-1-folded", "clicking a workspace holding an agent folds it")
+check(string.find(text_of(folding_row.props.detail), "1 waiting", 1, true) == 1, "a folded workspace leads with its waiting agent")
+check(table.find(folding_row.props.actions.menu, "show-changes") ~= nil and folding_row.props.actions.click == "ws=fold:other", "a folding workspace keeps its actions on right-click")
+workspace_action(s, "fold", "other"); view(s)
+check(s.workspaces.rows[folded_agent] ~= nil and store["workspace-folds:v1"]["workspace:other"] == true, "a second click unfolds it and is remembered")
 s.workspaces.agents[1].state = "waiting_input"
 workspace_action(s, "preview", "other")
 check(s.workspaces.dialog == nil and s.workspaces.error ~= nil, "unassigned apply keeps the live-agent guard")
@@ -379,15 +393,24 @@ for _, label in {"Applied + merged", "Conflict markers", "Left untouched"} do
     check(has_text(preview, label), "apply preview group labels are English-only")
 end
 workspace_action(s, "cancel")
--- Groups fold from the keyboard; Left climbs from a workspace to its group.
+-- Groups and workspaces fold from the keyboard; Left climbs a fork to its workspace, then to its group.
 view(s)
 local app = "project:git-subfolder"
-s.workspaces.selected = "checkout:git-subfolder:/tmp/ws-test/repo/app:child"
-check(workspaces.key(s, {name = "left"}) and s.workspaces.selected == app, "Left on a workspace selects its group")
+local parent_key, child_key = "checkout:git-subfolder:/tmp/ws-test/repo/app:parent", "checkout:git-subfolder:/tmp/ws-test/repo/app:child"
+s.workspaces.selected = child_key
+check(workspaces.key(s, {name = "left"}) and s.workspaces.selected == parent_key, "Left on a fork selects its workspace")
+check(workspaces.key(s, {name = "left"}) and store["workspace-folds:v1"]["workspace:parent"] == false, "Left folds a workspace holding forks")
+view(s)
+check(s.workspaces.rows[child_key] == nil and s.workspaces.rows[parent_key].fold == "workspace:parent", "a folded workspace hides its forks")
+check(workspaces.key(s, {name = "right"}) and store["workspace-folds:v1"]["workspace:parent"] == true, "Right unfolds the workspace")
 workspaces.key(s, {name = "left"}); view(s)
-check(s.workspaces.rows["checkout:git-subfolder:/tmp/ws-test/repo/app:parent"] == nil and s.workspaces.rows["checkout:unassigned:/tmp/ws-test/repo:parent"] == nil, "a folded project hides its workspaces without releasing them")
+check(workspaces.key(s, {name = "left"}) and s.workspaces.selected == app, "Left on a folded workspace selects its group")
+workspaces.key(s, {name = "left"}); view(s)
+check(s.workspaces.rows[parent_key] == nil and s.workspaces.rows["checkout:unassigned:/tmp/ws-test/repo:parent"] == nil, "a folded project hides its workspaces without releasing them")
 workspaces.key(s, {name = "right"}); view(s)
-check(s.workspaces.rows["checkout:git-subfolder:/tmp/ws-test/repo/app:parent"] ~= nil, "Right unfolds the selected group")
+check(s.workspaces.rows[parent_key] ~= nil, "Right unfolds the selected group")
+workspace_action(s, "fold", "parent"); view(s)
+check(s.workspaces.rows[child_key] ~= nil, "a click unfolds the workspace again")
 -- Right-click runs the same actions as the row menu.
 local other_key = "checkout:unassigned:/tmp/ws-test/other:other"
 local other_row = nil

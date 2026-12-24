@@ -28,14 +28,15 @@ end
 
 local kv, timers, hooks, files = {}, {}, {}, {}
 local function encode_state(v)
-    return string.format("%s\t%s\t%s\t%s", tostring(v.open), tostring(v.width or ""), tostring(v.share or ""), tostring(v.total or ""))
+    return string.format("%s\t%s\t%s\t%s\t%s", tostring(v.open), tostring(v.width or ""), tostring(v.share or ""), tostring(v.total or ""), tostring(v.side or ""))
 end
 local function decode_state(text)
-    local o, w, sh, tot = string.match(text, "^(.-)\t(.-)\t(.-)\t(.*)$")
+    local o, w, sh, tot, side = string.match(text, "^(.-)\t(.-)\t(.-)\t(.-)\t(.*)$")
     local t = {open = o == "true"}
     if w and w ~= "" then t.width = tonumber(w) end
     if sh and sh ~= "" then t.share = tonumber(sh) end
     if tot and tot ~= "" then t.total = tonumber(tot) end
+    if side and side ~= "" then t.side = side end
     return t
 end
 tern = {
@@ -100,7 +101,8 @@ end
 local function insert_beside(node, target, pane, dir, ratio)
     if node.pane then
         if node.pane ~= target then return node, false end
-        local split = {id = next_split, split = "right", ratio = ratio or 0.5}
+        local share = ratio or 0.5
+        local split = {id = next_split, split = "right", ratio = (if dir == "right" then 1 - share else share)}
         next_split += 1
         if dir == "left" then split[1] = {pane = pane}; split[2] = {pane = target}
         else split[1] = {pane = target}; split[2] = {pane = pane} end
@@ -157,7 +159,7 @@ cx = {
         assert(ok, "insert beside target")
         tab.root = root
         sync_cols(tab)
-        table.insert(created, {pane = id, tab = tp.tab, args = args, ratio = opts.ratio})
+        table.insert(created, {pane = id, tab = tp.tab, args = args, ratio = opts.ratio, dir = opts.dir})
         return id
     end,
     layout = {
@@ -254,7 +256,7 @@ local function has(list, pane, act)
     return false
 end
 local function near(a, b) return type(a) == "number" and math.abs(a - b) < 0.002 end
-local function saved_state() return decode_state(files["/test/sidebar-window.json"] or "true\t\t\t") end
+local function saved_state() return decode_state(files["/test/sidebar-window.json"] or "true\t\t\t\t") end
 
 panes = {
     {pane = 1, block = "terminal", kind = "terminal", tab = 1, cwd = "/one"},
@@ -266,9 +268,12 @@ tabs[2].root = {pane = 2}
 tabs[3].root = {pane = 3}
 for _, t in tabs do sync_cols(t) end
 
-local sidebar = (function()
+local function load_sidebar()
+    return (function()
 __SOURCE__
-end)()
+    end)()
+end
+local sidebar = load_sidebar()
 sidebar.start()
 check(run_timer(1200), "the startup tick runs")
 run_settle()
@@ -386,6 +391,154 @@ created, toasts = {}, {}
 check(sidebar.show(cx, "projects", "/remote") == nil, "missing remote host half refuses to show")
 check(#created == 0, "no panel is created without the remote host half")
 check(#toasts == 1 and string.find(toasts[1].text, "isn't available on devbox", 1, true) ~= nil, "remote host toast explains how to install")
+local function settle_all()
+    for _ = 1, 10 do
+        run_soon()
+        run_settle()
+        run_timer(250)
+    end
+    run_soon()
+    run_settle()
+end
+
+local function panel_in(tab_id)
+    for _, p in ipairs(panes) do if p.block == PANEL and p.tab == tab_id then return p.pane end end
+    return nil
+end
+
+local function on_side(tree, pane, side)
+    local idx = if side == "right" then 2 else 1
+    local node = tree
+    while node and not node.pane do
+        if node.split == "right" then
+            if not contains(node[idx], pane) then return false end
+            node = node[idx]
+        elseif contains(node[1], pane) then
+            node = node[1]
+        elseif contains(node[2], pane) then
+            node = node[2]
+        else
+            return false
+        end
+    end
+    return node ~= nil and node.pane == pane
+end
+
+local function user_move(pane, target, dir)
+    local tp = find_pane(target)
+    local t = find_tab(tp.tab)
+    t.root = remove_pane(t.root, pane)
+    local root, ok = insert_beside(t.root, target, pane, dir, 0.5)
+    assert(ok, "user move target exists")
+    t.root = root
+    sync_cols(t)
+end
+
+local function reset_local(json_side, kv_side)
+    timers = {}
+    panes = {
+        {pane = 1, block = "terminal", kind = "terminal", tab = 1, cwd = "/one"},
+        {pane = 2, block = "terminal", kind = "terminal", tab = 2, cwd = "/two"},
+        {pane = 3, block = "terminal", kind = "terminal", tab = 3, cwd = "/remote"},
+    }
+    tabs[1].root = {pane = 1}
+    tabs[2].root = {pane = 2}
+    tabs[3].root = {pane = 3}
+    focused = 1
+    current_host = {id = 0, name = "local", kind = "local", sessions = {1}}
+    block_types = {{kind = PANEL}}
+    kv = {}
+    if kv_side ~= nil then kv["panel-side:v1"] = kv_side end
+    files = {}
+    if json_side ~= nil then
+        files["/test/sidebar-window.json"] = encode_state({open = true, width = 64, share = 0.32, total = 200, side = json_side})
+    end
+    for _, t in ipairs(tabs) do sync_cols(t) end
+    moves, ratios, created, events, toasts, sent_messages = {}, {}, {}, {}, {}, {}
+    local sb = load_sidebar()
+    sb.start()
+    run_timer(1200)
+    settle_all()
+    moves = {}
+    ratios = {}
+    return sb
+end
+
+local sb_left = reset_local(nil, nil)
+local lp1 = panel_in(1)
+local lp2 = panel_in(2)
+check(lp1 ~= nil and lp2 ~= nil, "default startup creates left panels")
+check(on_side(tabs[1].root, lp1, "left") and on_side(tabs[2].root, lp2, "left"), "default startup pins left")
+check(saved_state().side == "left", "default saved side is left")
+check(find_pane(lp1).cols == 64, "left panel opens at saved 64 columns")
+
+user_move(lp1, 1, "right")
+hooks.focus({pane = lp1, tab = 1}, cx)
+settle_all()
+check(on_side(tabs[1].root, lp1, "right"), "dragging the shown panel to the right edge keeps it on the right")
+check(on_side(tabs[2].root, lp2, "right"), "the other tab's panel follows to the right edge")
+check(saved_state().side == "right", "moving to the right edge persists side=right")
+check(saved_state().width == 64, "changing side does not overwrite the saved column width")
+check(find_pane(lp1).cols == 64 and find_pane(lp2).cols == 64, "right panels settle at 64 columns, not inverted width")
+check(find_pane(1).cols == 136 and find_pane(2).cols == 136, "terminals keep the remaining width beside right panels")
+
+moves = {}
+focused = 2
+hooks.focus({pane = 2, tab = 2}, cx)
+settle_all()
+focused = 1
+hooks.focus({pane = 1, tab = 1}, cx)
+settle_all()
+check(on_side(tabs[1].root, lp1, "right") and on_side(tabs[2].root, lp2, "right"), "tab switches never bounce right panels back left")
+check(#moves == 0, "settled right panels need no further moves")
+
+sb_left.hide(cx)
+sb_left.show(cx, "projects", "/one")
+local rp1, rp2 = panel_in(1), panel_in(2)
+check(rp1 ~= nil and rp2 ~= nil and rp1 ~= lp1, "toggle hide/show recreates panels")
+check(on_side(tabs[1].root, rp1, "right") and on_side(tabs[2].root, rp2, "right"), "reopened panels land on the remembered right side")
+check(created[#created].dir == "right", "reopen passes dir=right to new_block")
+settle_all()
+check(find_pane(rp1).cols == 64, "reopened right panel returns to 64 columns")
+
+timers = {}
+local sb_restart = load_sidebar()
+sb_restart.start()
+run_timer(1200)
+settle_all()
+check(saved_state().side == "right" and on_side(tabs[1].root, panel_in(1), "right"), "a fresh window load keeps the saved right side")
+
+local sb_right_boot = reset_local("right", nil)
+check(sb_right_boot ~= nil and on_side(tabs[1].root, panel_in(1), "right") and on_side(tabs[2].root, panel_in(2), "right"), "side=right in sidebar-window.json opens directly on the right")
+check(find_pane(panel_in(1)).cols == 64, "side=right startup panel is 64 columns wide")
+
+reset_local(nil, "right")
+check(saved_state().side == "right" and on_side(tabs[1].root, panel_in(1), "right"), "legacy panel-side:v1=right migrates into sidebar-window.json")
+
+reset_local(nil, "up")
+check(saved_state().side == "left" and on_side(tabs[1].root, panel_in(1), "left"), "legacy vertical side falls back to left")
+
+reset_local("right", nil)
+local mid_p = panel_in(1)
+table.insert(panes, {pane = 50, block = "terminal", kind = "terminal", tab = 1, cwd = "/one"})
+local s1 = next_split
+next_split += 1
+local s2 = next_split
+next_split += 1
+tabs[1].root = {split = "right", id = s1, ratio = 0.4, [1] = {pane = 50}, [2] = {split = "right", id = s2, ratio = 0.5, [1] = {pane = mid_p}, [2] = {pane = 1}}}
+sync_cols(tabs[1])
+hooks.split_resized({tab = 1, split = s2, ratio = 0.5}, cx)
+settle_all()
+check(on_side(tabs[1].root, mid_p, "right"), "a panel dropped away from the outer edge returns to saved right, not left")
+check(saved_state().side == "right", "an inner drop does not flip the saved side")
+
+user_move(panel_in(1), 50, "left")
+hooks.focus({pane = panel_in(1), tab = 1}, cx)
+settle_all()
+check(on_side(tabs[1].root, panel_in(1), "left"), "dragging the right-docked panel to the left edge switches back to left")
+check(saved_state().side == "left", "switching back to left is persisted")
+check(on_side(tabs[2].root, panel_in(2), "left"), "other tabs follow the switch back to left")
+
 print("Sidebar: " .. tostring(assertions) .. " assertions passed (no terminal or window)")
 '''.replace("__SOURCE__", source)
     with tempfile.TemporaryDirectory(prefix="sidebar-") as directory:

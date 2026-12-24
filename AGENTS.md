@@ -27,7 +27,7 @@ python3 scripts/test_chat_launch.py                    # Requires Luau CLI 0.745
 python3 scripts/test_recents.py                        # Requires Luau CLI 0.745; Recents scope, no model
 python3 scripts/test_follow_cwd.py                   # Requires Luau CLI 0.745; panel folder follows the tab's terminal, no window
 luau scripts/test_open_chats.luau                    # Requires Luau CLI 0.745; Open chats terminal fallback, no window
-python3 scripts/test_sidebar.py                      # Requires Luau CLI 0.745; per-tab sidebar panels, no moves or resizes on tab switch
+python3 scripts/test_sidebar.py                      # Requires Luau CLI 0.745; per-tab sidebar panels, saved left/right side, no moves or resizes on tab switch
 python3 scripts/test-workspaces.py                     # Optional tab, launch, dialogs and mutation guards
 python3 scripts/test-workspace-agents.py               # Lazy native Tern agent tracking
 actionlint                                           # Requires actionlint 1.7.12
@@ -49,7 +49,7 @@ tern plugin reload                                   # Reload plugin in running 
 | --- | --- |
 | `host.luau` | Host process: start update checks, register the panel, manage shared state. |
 | `window.luau` | Window process: shortcuts, native settings, toggles, and the `tern-projects://launch`, `follow`, `live` and `focus` routes. |
-| `lib/sidebar.luau` | Window-only: omnipresent sidebar — keeps the Projects panel pinned left in the shown tab, open state and width, ⇧⌘B toggle. |
+| `lib/sidebar.luau` | Window-only: omnipresent sidebar — keeps the Projects panel pinned to the saved left or right edge in each tab, remembers open state, side and width, ⇧⌘B toggle. |
 | `lib/sidebar-view.luau` | Pure row helpers: live agent state/elapsed, PR chips and tones, host badges. |
 | `lib/live-agents.luau` | Window-only: publishes Tern agent state (working, needs input, unseen done/failed) to Projects panels. |
 | `blocks/panel.luau`, `styles.css` | Sidebar home (Working, Pinned, Projects, Recents with PR chips and host badges), optional Workspaces, Search, Settings (GitHub PRs, Remote hosts). |

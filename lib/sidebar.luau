@@ -14,6 +14,7 @@ local OPEN_KEY = "sidebar:v1"
 local SHARE_KEY = "sidebar-share:v1"
 local WIDTH_KEY = "sidebar-width:v1"
 local COLS_PREFIX = "sidebar-cols:v1:"
+local LEGACY_SIDE_KEY = "panel-side:v1"
 local DEFAULT_SHARE = 0.22
 local DEFAULT_COLS = 64
 local MIN_COLS, MAX_COLS = 28, 72
@@ -67,6 +68,10 @@ local function load_state(): any
 		local ok, value = pcall(tern.kv.get, SHARE_KEY)
 		if ok and type(value) == "number" then s.share = math.clamp(value, MIN_SHARE, MAX_SHARE) end
 	end
+	if s.side ~= "left" and s.side ~= "right" then
+		local ok, value = pcall(tern.kv.get, LEGACY_SIDE_KEY)
+		if ok and (value == "left" or value == "right") then s.side = value else s.side = "left" end
+	end
 	state = s
 	return s
 end
@@ -82,6 +87,14 @@ local function read_open(): boolean
 end
 local function write_open(open: boolean)
 	load_state().open = open
+	save_state()
+end
+local function read_side(): string
+	return if load_state().side == "right" then "right" else "left"
+end
+local function write_side(side: string)
+	if side ~= "left" and side ~= "right" then return end
+	load_state().side = side
 	save_state()
 end
 local function read_saved_share(): number?
@@ -241,10 +254,13 @@ local function host_panel_supported(cx: any): boolean
 	return false
 end
 
-local function first_leaf(tree: any, skip: number?): number?
+local function edge_leaf(tree: any, side: string, skip: number?): number?
 	if not tree then return nil end
 	if tree.pane then return if tree.pane == skip then nil else tree.pane end
-	return first_leaf(tree[1], skip) or first_leaf(tree[2], skip)
+	if side == "right" then
+		return edge_leaf(tree[2], side, skip) or edge_leaf(tree[1], side, skip)
+	end
+	return edge_leaf(tree[1], side, skip) or edge_leaf(tree[2], side, skip)
 end
 
 local function has_pane(tree: any, pane: number): boolean
@@ -253,54 +269,57 @@ local function has_pane(tree: any, pane: number): boolean
 	return has_pane(tree[1], pane) or has_pane(tree[2], pane)
 end
 
--- The panel's share of the tab's width while it is the leftmost pane, the
--- innermost right split holding it, and that split's own ratio. nil when the
--- panel is not on the left edge.
-local function left_info(cx: any, tab: number, pane: number): (number?, number?, number?)
+local function side_info(cx: any, tab: number, pane: number): (string?, number?, number?, number?, number?)
 	local layout = cx.session:layout(tab)
 	local node = layout and layout.root
-	if not node then return nil, nil, nil end
-	local share, split, own = 1, nil, nil
+	if not node then return nil, nil, nil, nil, nil end
+	local edge, share, split, branch, branch_frac = nil, 1, nil, nil, nil
 	while node and not node.pane do
 		if node.split == "right" then
-			if not has_pane(node[1], pane) then return nil, nil, nil end
+			local in_first = has_pane(node[1], pane)
+			local b = if in_first then 1 else 2
+			if not has_pane(node[b], pane) then return nil, nil, nil, nil, nil end
+			if edge == nil then edge = b elseif b ~= edge then return nil, nil, nil, nil, nil end
 			local r = if type(node.ratio) == "number" then node.ratio else 0.5
-			share = share * r
+			share = share * (if b == 1 then r else 1 - r)
 			split = node.id
-			own = r
-			if node[1].pane == pane then return share, split, own end
-			node = node[1]
+			branch = b
+			branch_frac = if b == 1 then r else 1 - r
+			node = node[b]
 		elseif has_pane(node[1], pane) then
-			if node[1].pane == pane then return nil, nil, nil end
 			node = node[1]
-		else
+		elseif has_pane(node[2], pane) then
 			node = node[2]
+		else
+			return nil, nil, nil, nil, nil
 		end
 	end
-	if node and node.pane == pane then return share, split, own end
-	return nil, nil, nil
+	if node and node.pane == pane and edge ~= nil then
+		return (if edge == 1 then "left" else "right"), share, split, branch, branch_frac
+	end
+	return nil, nil, nil, nil, nil
 end
 
-local function left_share(cx: any, tab: number, pane: number): number?
-	local share = left_info(cx, tab, pane)
+local function side_share(cx: any, tab: number, pane: number): number?
+	local _, share = side_info(cx, tab, pane)
 	return share
 end
 
--- Sets the panel's share in one layout call instead of stepping cells.
 local function set_share(cx: any, tab: number, pane: number, want: number): number?
-	local share, split, own = left_info(cx, tab, pane)
-	if share == nil or split == nil or own == nil then return share end
+	local _, share, split, branch, branch_frac = side_info(cx, tab, pane)
+	if share == nil or split == nil or branch == nil or branch_frac == nil then return share end
 	if math.abs(share - want) < 0.002 then return share end
-	local ratio = want * own / share
-	if ratio <= 0 or ratio >= 1 then ratio = want end
+	local child = branch_frac * want / share
+	local ratio = if branch == 1 then child else 1 - child
+	if ratio <= 0 or ratio >= 1 then ratio = if branch == 1 then want else 1 - want end
 	cx.layout:set_ratio(tab, split, ratio)
-	return left_share(cx, tab, pane) or share
+	return side_share(cx, tab, pane) or share
 end
 
 local function remember_width(cx: any, pane: number)
 	local tab = cx.session:tab_of(pane)
 	if tab == nil then return end
-	local share = left_share(cx, tab, pane)
+	local share = side_share(cx, tab, pane)
 	local cols = pane_cols_of(cx, pane)
 	local total = panel_total(cols, share)
 	local applied = applied_by_panel[pane]
@@ -408,27 +427,39 @@ local function sync_panel(cx: any, panel: number)
 	pcall(function() cx.session:event(panel, { ev = "action", id = "main", act = "sidebar-sync" }) end)
 end
 
--- A panel in `tab` at the saved share; creates one at the left edge when absent.
+local function adopt_side(cx: any, tab: number?, panel: number?)
+	if tab == nil or panel == nil then return end
+	local current_side = side_info(cx, tab, panel)
+	if current_side ~= nil and current_side ~= read_side() then
+		write_side(current_side)
+		applied_by_panel[panel] = nil
+	end
+end
+
 local function ensure_panel(cx: any, tab: number, mode: string?, cwd: string?, by_tab: {[number]: number}): number?
 	local layout = cx.session:layout(tab)
 	if not layout or layout.zoomed then return nil end
+	local side = read_side()
 	local pane = by_tab[tab]
 	if pane ~= nil then
-		if left_share(cx, tab, pane) == nil then
-			local target = first_leaf(layout.root, pane)
+		local at_side = side_info(cx, tab, pane)
+		if at_side ~= side then
+			local target = edge_leaf(layout.root, side, pane)
 			if target == nil then return pane end
-			cx.layout:move(pane, target, "left", { focus = false })
+			if cx.layout:move(pane, target, side, { focus = false }) then
+				local applied = set_share(cx, tab, pane, read_share())
+				if applied ~= nil then applied_by_panel[pane] = applied end
+			end
 		end
 		return pane
 	end
-	local target = first_leaf(layout.root)
+	local target = edge_leaf(layout.root, side)
 	if target == nil then return nil end
 	local share = read_share()
-	-- Hidden tabs' panels stay quiet until they are shown (their sync activates them).
 	local args = { mode or "projects", cwd or "", if tab ~= shown_tab(cx) then "passive" else "" }
-	local created = cx:new_block(KIND, args, "split", { target = target, dir = "left", ratio = share, focus = false })
+	local created = cx:new_block(KIND, args, "split", { target = target, dir = side, ratio = share, focus = false })
 	if created == nil then
-		created = cx.layout:split(target, "left", { block = KIND, args = args }, { focus = false })
+		created = cx.layout:split(target, side, { block = KIND, args = args }, { focus = false })
 		if created ~= nil then set_share(cx, tab, created, share) end
 	end
 	if created ~= nil then
@@ -488,6 +519,7 @@ follow = function(cx: any)
 			end
 		end
 	end
+	adopt_side(cx, tab, by_tab[tab])
 	for _, info in local_tabs(cx) do
 		ensure_panel(cx, info.id, "projects", tab_cwd(cx, info.id, infos), by_tab)
 	end
@@ -497,8 +529,7 @@ follow = function(cx: any)
 	local panel = by_tab[tab]
 	if panel == nil then return end
 	known[tab] = panel
-	-- Keep the shown panel at the saved column width with one ratio write.
-	local share = left_share(cx, tab, panel)
+	local share = side_share(cx, tab, panel)
 	if share ~= nil then
 		local cols = pane_cols_of(cx, panel)
 		local prev_cols = cols_by_panel[panel]
@@ -612,6 +643,7 @@ local function show(cx: any, mode: string?, cwd: string?): number?
 	local tab = shown_tab(cx)
 	if tab == nil then return nil end
 	local by_tab, all, infos = collect(cx)
+	adopt_side(cx, tab, by_tab[tab])
 	for _, info in local_tabs(cx) do
 		ensure_panel(cx, info.id, mode or "projects", tab_cwd(cx, info.id, infos), by_tab)
 	end

@@ -149,10 +149,6 @@
     "other_session_title": "Agent is in another session",
     "other_session_body": "Switch to its session to focus it."
   },
-  "workspace_agents": {
-    "closed_title": "Agent pane is closed",
-    "closed_body": "Its last recorded result is retained in Workspaces."
-  },
   "backend": {
     "building": "Building Rust backend…",
     "read_sources_failed": "Cannot read backend sources: {err}",
@@ -347,7 +343,7 @@
     "membership_error": "Cannot load workspace project membership: {err}",
     "row_changes": "{count} source changes",
     "row_commits": " · {count} commits not brought back",
-    "row_details_unavailable": " · details unavailable",
+    "row_details_unavailable": "Details unavailable",
     "source_unavailable": "Source unavailable: {err}",
     "new_workspace": "New workspace",
     "unassigned_header": "Not in a project",
@@ -357,7 +353,37 @@
     "field_branch_label": "New branch name",
     "field_workspace_label": "Workspace name",
     "field_aria": "Workspace or branch name",
-    "busy_note": "Working… The operation continues if this panel closes or the plugin reloads."
+    "busy_note": "Working… The operation continues if this panel closes or the plugin reloads.",
+    "agent_count": "{count, plural, one {# agent} other {# agents}}",
+    "changed_count": "{count} changed",
+    "cleanup_busy": "Cleaning up… Cancel stops the next removal. Any removal already sent will finish.",
+    "cleanup_count": "{count, plural, one {Clean up # unchanged workspace} other {Clean up # unchanged workspaces}}",
+    "cleanup_note": "Remove these workspaces from {group}? Each has no source changes, no commits to save and no live agent. Source folders are not deleted.",
+    "cleanup_remove": "Remove {count}",
+    "cleanup_removed": "Removed",
+    "cleanup_result": "Clean up result",
+    "cleanup_skipped": "Skipped",
+    "cleanup_stopped": "Clean up stopped",
+    "cleanup_success": "{count, plural, one {Workspace removed} other {# workspaces removed}}",
+    "cleanup_summary": "Clean up: {removed} removed, {skipped} skipped",
+    "cleanup_tip": "Remove workspaces with no source changes, no commits to save and no live agent",
+    "cleanup_title": "Clean up {group}",
+    "cleanup_warning": "Ignored files, caches (including node_modules), and files over 100 MB are NOT counted in source changes. They are deleted too.",
+    "cleanup_workspaces": "Workspaces",
+    "closed_suffix": " · closed",
+    "closed_tip": "Its pane is closed. Click to clear.",
+    "exited": "Exited",
+    "fold_tip": "Click to fold; right-click for actions",
+    "fork_count": "{count, plural, one {# fork} other {# forks}}",
+    "last_touched": "Last touched {date}",
+    "no_changes": "No changes",
+    "other_refs_count": "{count, plural, one {# commit on other refs} other {# commits on other refs}}",
+    "other_refs_warning": "{count, plural, one {# commit is only on other branches or refs. Saving HEAD won’t preserve it. Bring it back to the source before removing this workspace.} other {# commits are only on other branches or refs. Saving HEAD won’t preserve them. Bring them back to the source before removing this workspace.}}",
+    "save_count": "{count, plural, one {# commit to save} other {# commits to save}}",
+    "unfold_tip": "Click to unfold; right-click for actions",
+    "waiting_count": "{count} waiting",
+    "working_count": "{count} working",
+    "workspace_count": "{count, plural, one {# workspace} other {# workspaces}}"
   },
   "panel": {
     "nav": {
@@ -717,11 +743,28 @@
       "pinned": "Pinned",
       "unpinned": "Unpinned"
     },
+    "fork": {
+      "from": "Forked from {source}",
+      "unknown_source": "an unindexed chat"
+    },
+    "rename": {
+      "blank_error": "Enter a name, or choose Use original name.",
+      "btn": "Rename",
+      "done_title": "Chat renamed",
+      "note_local": "Only Projects shows this name; {tool} keeps its own title.",
+      "note_omp": "Renames the title in OMP too. A session open in another OMP process cannot be renamed until it is closed.",
+      "original_prefix": "Original name: {name}.",
+      "placeholder": "Chat name",
+      "reset_title": "Restored original name",
+      "title": "Rename chat",
+      "use_original": "Use original name"
+    },
     "menu": {
       "resume": "Resume",
       "preview": "Preview",
       "copy_resume_command": "Copy resume command",
       "copy_chat_id": "Copy chat ID",
+      "rename_chat": "Rename…",
       "pin": "Pin",
       "unpin": "Unpin",
       "move_to_project": "Move to project…",

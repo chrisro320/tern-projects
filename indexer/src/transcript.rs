@@ -650,6 +650,9 @@ pub fn preview(db_path: &Path, home: &Path, uid: &str) -> Result<Value> {
         })
         .optional()?
         .context("Chat not found. Refresh the index and try again.")?;
+    let title = crate::library::Library::open(db_path)?.conn.query_row(
+        "SELECT title FROM chat_titles WHERE uid=?", [uid], |r| r.get::<_, String>(0),
+    ).optional()?.unwrap_or(title);
     let mirror_home = if host.is_empty() { None } else { Some(crate::remote::mirror(db_path, &host)?.join("home")) };
     let home = mirror_home.as_deref().unwrap_or(home);
     let (label, root) = match agent.as_str() {

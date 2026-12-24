@@ -23,8 +23,8 @@ local function acknowledge(marks: any, visible: any, tab: number?): boolean
 	for key, mark in marks do
 		local pane = visible[key]
 		local result_tab = if pane then pane.tab else mark.tab
-		if tab ~= nil and result_tab == tab and mark.state ~= "idle" then
-			mark.state = "idle"; changed = true
+		if (tab ~= nil and result_tab == tab) or (mark.state ~= "done" and mark.state ~= "failed") then
+			marks[key] = nil; changed = true
 		end
 	end
 	return changed
@@ -47,15 +47,15 @@ function M.snapshot(cx: any): any
 	-- Tern can retain an exited agent pane after removing it from agents:list().
 	-- Without a recorded finish event its result is unknown, never inferred from old terminal text.
 	for key, pane in visible do
-		if pane.kind == "agent" and not rows[key] and not marks[key] then
-			rows[key] = {pane = pane.pane, cwd = pane.cwd, state = "idle", live = pane.exited == nil, title = pane.title or i18n.t("agent.fallback", "Agent"), tab = pane.tab}
+		if pane.kind == "agent" and not rows[key] then
+			local state = if marks[key] then marks[key].state elseif pane.exited == nil then "idle" else "exited"
+			rows[key] = {pane = pane.pane, cwd = pane.cwd, state = state, live = pane.exited == nil, title = pane.title or i18n.t("agent.fallback", "Agent"), tab = pane.tab}
 			known[key] = rows[key]
 		end
 	end
 	for key, mark in marks do
 		if not rows[key] then
-			rows[key] = {pane = mark.pane, cwd = mark.cwd, state = mark.state, live = false, title = mark.title or i18n.t("agent.fallback", "Agent"), tab = mark.tab}
-			known[key] = rows[key]
+			rows[key] = {pane = mark.pane, cwd = mark.cwd, state = mark.state, live = false, closed = true, title = mark.title or i18n.t("agent.fallback", "Agent"), tab = mark.tab}
 		end
 	end
 	local list = {}
@@ -92,16 +92,19 @@ local function activate()
 		if not row then M.snapshot(cx); row = known[key] end
 		if row then
 			local marks = results()
-			local state = if ev.result == "failed" then "failed" elseif ev.result == "done" or ev.result == "exited" then "done" else "idle"
-			if ev.result == "closed" and marks[key] then state = marks[key].state end
-			-- An exited process is only failed when Tern reports its nonzero status.
-			for _, p in cx.session:panes() do if p.pane == ev.pane and type(p.exited) == "number" and p.exited ~= 0 then state = "failed" end end
-			marks[key] = {pane = ev.pane, cwd = row.cwd, title = row.title, state = state, tab = row.tab}
 			local visible = panes(cx)
-			local focused = visible[tostring(cx.session:focused())]
-			-- Successful commands can close their pane before this event is delivered.
-			acknowledge(marks, visible, if focused then focused.tab else nil)
-			tern.kv.set(KEY, marks)
+			local pane = visible[key]
+			local state = if ev.result == "failed" then "failed" elseif ev.result == "done" or ev.result == "exited" then "done" else nil
+			if state then
+				-- An exited process is only failed when Tern reports its nonzero status.
+				if pane and type(pane.exited) == "number" and pane.exited ~= 0 then state = "failed" end
+				marks[key] = {pane = ev.pane, cwd = row.cwd, title = row.title, state = state, tab = if pane then pane.tab else row.tab}
+				local focused = visible[tostring(cx.session:focused())]
+				-- Successful commands can close their pane before this event is delivered.
+				acknowledge(marks, visible, if focused then focused.tab else nil)
+				tern.kv.set(KEY, marks)
+			end
+			if ev.result == "closed" or not pane then known[key] = nil end
 		end
 		publish(cx)
 	end)
@@ -113,6 +116,17 @@ local function activate()
 		publish(cx)
 	end)
 	tern.on("pane_closed", function(_ev: any, cx: any) if enabled and cx then publish(cx) end end)
+	tern.on("tab_closed", function(ev: any, cx: any)
+		if not enabled or not cx or ev.tab == nil then return end
+		local marks, visible, changed = results(), panes(cx), false
+		for key, row in known do
+			if row.tab == ev.tab and not visible[key] then known[key] = nil end
+		end
+		for key, mark in marks do
+			if mark.tab == ev.tab and not visible[key] then marks[key] = nil; changed = true end
+		end
+		if changed then tern.kv.set(KEY, marks); publish(cx) end
+	end)
 end
 function M.start()
 	if routed then return end
@@ -134,7 +148,13 @@ function M.start()
 			for _, row in M.snapshot(cx) do
 				if row.pane == focus then
 					if panes(cx)[tostring(focus)] then cx.layout:focus(focus)
-					else cx:toast("info", i18n.t("workspace_agents.closed_title", "Agent pane is closed"), i18n.t("workspace_agents.closed_body", "Its last recorded result is retained in Workspaces.")) end
+					elseif row.closed then
+						local marks = results()
+						marks[tostring(focus)] = nil
+						tern.kv.set(KEY, marks)
+						known[tostring(focus)] = nil
+						publish(cx)
+					end
 					break
 				end
 			end

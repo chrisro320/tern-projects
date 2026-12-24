@@ -22,6 +22,7 @@ pub struct Parsed {
     pub last_assistant: String,
     pub body: String,
     pub resume: Resume,
+    pub forked_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -85,6 +86,19 @@ pub struct SessionJson {
     pub pinned: bool,
     pub archived: bool,
     pub assignment: Assignment,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<ForkedFrom>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ForkedFrom {
+    pub uid: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, Serialize)]

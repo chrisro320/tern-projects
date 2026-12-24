@@ -14,6 +14,10 @@ fn command(db: &Path, home: &Path, args: &[&str], request: Option<&Value>) -> Ou
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if request.is_some_and(|r| r["op"] == "chat-rename") {
+        cmd.env("HOME", home).env("USERPROFILE", home)
+            .env("PI_CODING_AGENT_DIR", home.join(".omp/agent"));
+    }
     if request.is_some() {
         cmd.stdin(Stdio::piped());
     }
@@ -943,4 +947,143 @@ fn scoped_recents_hide_ignored_sources_before_the_cap() {
     assert_eq!(all.len(), 6);
     assert!(all.iter().all(|uid| !uid.starts_with("omp:sub")));
     assert_eq!(all.first().map(String::as_str), Some("omp:other2"));
+}
+
+#[test]
+fn projects_names_are_local_searchable_and_resettable() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let db = temp.path().join("index.sqlite");
+    let folder = home.join(".pi/agent/sessions/app");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("first.jsonl");
+    let text = format!("{}\n{}\n{}\n",
+        json!({"type":"session","id":"first","cwd":home}),
+        json!({"type":"session_info","name":"Harness name"}),
+        json!({"type":"message","message":{"role":"user","content":"Searchable body"}}));
+    std::fs::write(&file, &text).unwrap();
+    run(&db, &home, &["index"]);
+    let id = create(&db, &home, "App", json!([home]));
+    let conn = rusqlite::Connection::open(temp.path().join("library.sqlite")).unwrap();
+    conn.execute_batch("DROP TABLE chat_titles; INSERT INTO settings VALUES('icon_style','\"neon\"');").unwrap();
+    let rename = |title: &str| json!({"op":"chat-rename","uid":"pi:first","title":title});
+    assert!(fails(&db, &home, rename("New")).contains("malformed icon_style"));
+    assert_eq!(conn.query_row("SELECT count(*) FROM sqlite_master WHERE name='chat_titles'", [],
+        |r| r.get::<_, i64>(0)).unwrap(), 0);
+    conn.execute_batch("DELETE FROM settings WHERE key='icon_style'").unwrap();
+    let named = "Über Project";
+    assert_eq!(library(&db, &home, rename("  Über\n Project "))["title"], named);
+    library(&db, &home, json!({"op":"chat-update","uid":"pi:first","pinned":true}));
+    let mine = snapshot(&db, &home);
+    for list in [&mine["recent"], &mine["pinned"], &project(&mine, &id)["sessions"]] {
+        assert_eq!(list[0]["title"], named);
+        assert_eq!(list[0]["original_title"], "Harness name");
+    }
+    for q in ["über pro", "Harness", "body"] {
+        let results = run(&db, &home, &["query", "--q", q, "--sort", "relevance"]);
+        assert_eq!(results["total"], 1, "{results}");
+        assert_eq!(results["sessions"][0]["title"], named);
+    }
+    run(&db, &home, &["index"]);
+    assert_eq!(snapshot(&db, &home)["recent"][0]["title"], named);
+    assert_eq!(library(&db, &home, rename(&"x".repeat(200)))["title"].as_str().unwrap().chars().count(), 120);
+    assert_eq!(library(&db, &home, rename("  "))["title"], Value::Null);
+    let restored = snapshot(&db, &home);
+    assert_eq!(restored["recent"][0]["title"], "Harness name");
+    assert!(restored["recent"][0].get("original_title").is_none());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+}
+
+fn tool(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|p| p.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+        .find(|file| file.is_file())
+}
+
+#[test]
+fn omp_rename_uses_session_manager_and_survives_reindex() {
+    let Some(bun) = tool("bun") else { eprintln!("Skipping OMP integration: Bun unavailable"); return };
+    let module = tool("omp").and_then(|p| p.canonicalize().ok()).and_then(|p| {
+        Some(p.parent()?.parent()?.join("runtime/node_modules/@oh-my-pi/pi-coding-agent/src/session/session-manager.ts"))
+    });
+    let Some(module) = module.filter(|file| file.is_file()) else {
+        eprintln!("Skipping OMP integration: SessionManager unavailable");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let db = home.join("index.sqlite");
+    let sessions = home.join(".omp/agent/sessions/app");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let fixture = Command::new(bun).current_dir(home).env("HOME", home).env("USERPROFILE", home)
+        .env("PI_CODING_AGENT_DIR", home.join(".omp/agent")).env("MODULE", module).env("DIR", &sessions)
+        .args(["-e", r#"
+            const { SessionManager } = await import(process.env.MODULE);
+            const sm = SessionManager.create(process.cwd(), process.env.DIR);
+            sm.appendMessage({role:"user",content:[{type:"text",text:"First"}],timestamp:Date.now()});
+            sm.appendMessage({role:"assistant",content:[{type:"text",text:"Reply"}],api:"anthropic-messages",provider:"anthropic",model:"m",usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:"stop",timestamp:Date.now()});
+            await sm.close();
+        "#]).output().unwrap();
+    assert!(fixture.status.success(), "{}", String::from_utf8_lossy(&fixture.stderr));
+    let file = std::fs::read_dir(sessions).unwrap().flatten().map(|entry| entry.path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "jsonl")).unwrap();
+    let records = || -> Vec<Value> {
+        std::fs::read_to_string(&file).unwrap().lines().filter(|s| !s.trim().is_empty())
+            .map(|s| serde_json::from_str(s).unwrap()).collect()
+    };
+    let messages = || records().into_iter().filter(|v| v["type"] == "message").collect::<Vec<_>>();
+    let before = messages();
+    assert_eq!(before.len(), 2);
+    run(&db, home, &["index"]);
+    let original = snapshot(&db, home)["recent"][0].clone();
+    assert_eq!(original["title"], "First");
+    let uid = &original["uid"];
+    let rename = |title: &str| library(&db, home, json!({"op":"chat-rename","uid":uid,"title":title}));
+    let title = "SyncCheck & 'quoted'";
+    let conn = rusqlite::Connection::open(home.join("library.sqlite")).unwrap();
+    conn.execute("INSERT INTO chat_titles VALUES(?, 'Stale')", [uid.as_str().unwrap()]).unwrap();
+    assert_eq!(rename(title)["title"], title);
+    let saved = records();
+    assert_eq!(saved[0]["title"], title);
+    assert!(saved.iter().any(|v| v["type"] == "title_change" && v["title"] == title));
+    assert_eq!(before, messages());
+    assert_eq!(snapshot(&db, home)["recent"][0]["title"], title);
+    assert_eq!(run(&db, home, &["query","--q","SyncCheck"])["total"], 1);
+    assert_eq!(conn.query_row("SELECT count(*) FROM chat_titles", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(run(&db, home, &["index"])["changed"], 1);
+    let chat = snapshot(&db, home)["recent"][0].clone();
+    assert_eq!(chat["title"], title);
+    assert_eq!(chat["original_title"], "First");
+    assert_eq!(library(&db, home, json!({"op":"transcript","uid":uid}))["title"], title);
+    assert_eq!(rename("")["title"], "First");
+    assert_eq!(records()[0]["title"], "First");
+    run(&db, home, &["index"]);
+    let reset = snapshot(&db, home)["recent"][0].clone();
+    assert_eq!(reset["title"], "First");
+    assert!(reset.get("original_title").is_none());
+    assert_eq!(before, messages());
+}
+
+#[test]
+fn in_use_omp_session_retains_both_titles() {
+    if tool("bun").is_none() { eprintln!("Skipping OMP helper: Bun unavailable"); return; }
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let db = home.join("index.sqlite");
+    let file = seed(home, "leased", home, 123);
+    let before = std::fs::read(&file).unwrap();
+    run(&db, home, &["index"]);
+    snapshot(&db, home);
+    let conn = rusqlite::Connection::open(home.join("library.sqlite")).unwrap();
+    conn.execute_batch("INSERT INTO chat_titles VALUES('omp:leased','Old name')").unwrap();
+    std::fs::create_dir(home.join("scripts")).unwrap();
+    std::fs::write(home.join("scripts/rename-omp-session.mjs"),
+        r#"console.log(JSON.stringify({ok:false,reason:"in_use",message:"locked"}))"#).unwrap();
+    let err = fails(&db, home, json!({"op":"chat-rename","uid":"omp:leased","title":"Changed","plugin_dir":home}));
+    assert!(err.contains("another OMP process"), "{err}");
+    let chat = snapshot(&db, home)["recent"][0].clone();
+    assert_eq!(chat["title"], "Old name");
+    assert_eq!(chat["original_title"], "shared searchable needle");
+    assert_eq!(std::fs::read(file).unwrap(), before);
 }

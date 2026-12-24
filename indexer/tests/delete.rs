@@ -102,6 +102,11 @@ fn omp_deletes_owned_artifacts_but_pi_unlinks_only_transcript() {
             &home,
             json!({"op":"chat-update","uid":format!("{agent}:target"),"pinned":true}),
         );
+        if agent == "pi" {
+            for uid in ["pi:target", "pi:neighbor"] {
+                library(&db, &home, json!({"op":"chat-rename","uid":uid,"title":"Named"}));
+            }
+        }
         let p = preview(&db, &home, &format!("{agent}:target"));
         assert!(p["blocked_reason"].is_null(), "{p}");
         let result = library(&db, &home, deletion(&p));
@@ -149,6 +154,12 @@ fn omp_deletes_owned_artifacts_but_pi_unlinks_only_transcript() {
             .query_map([], |r| r.get::<_, String>(0)).unwrap()
             .collect::<rusqlite::Result<Vec<_>>>().unwrap();
         assert_eq!(retained, [format!("{agent}:neighbor")]);
+        if agent == "pi" {
+            let names = conn.prepare("SELECT uid FROM chat_titles").unwrap()
+                .query_map([], |r| r.get::<_, String>(0)).unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            assert_eq!(names, ["pi:neighbor"]);
+        }
     }
 }
 

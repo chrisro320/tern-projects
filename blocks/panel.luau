@@ -882,6 +882,7 @@ local function load_preview(s: any, chat: any, delay: number?)
 	local p = s.preview
 	p.pending = chat
 	p.want = chat.uid
+	p.forked_from = chat.forked_from
 	p.no_selection = false
 	p.hint = nil
 	if delay then
@@ -1866,7 +1867,7 @@ local function menu_entries(s: any, key: string): {string}
 	if not row then return {} end
 	if row.kind == "session" then
 		local remote = type(row.ref.host) == "string" and row.ref.host ~= ""
-		local ids = {"resume", "copy-resume-command", "copy-chat-id", "-", if row.ref.pinned then "unpin" else "pin", "move-to-project…", if row.ref.archived then "restore" else "archive", "-", if s.mode == "search" then "search-options" else "panel-options"}
+		local ids = {"resume", "copy-resume-command", "copy-chat-id", "rename-chat…", "-", if row.ref.pinned then "unpin" else "pin", "move-to-project…", if row.ref.archived then "restore" else "archive", "-", if s.mode == "search" then "search-options" else "panel-options"}
 		-- Remote stores and Antigravity history are read-only.
 		if not remote and row.ref.agent ~= "agy" then table.insert(ids, "-"); table.insert(ids, "delete-permanently…") end
 		if previewable(row.ref) then table.insert(ids, 2, "preview") end
@@ -1898,6 +1899,7 @@ local MENU_META: {[string]: any} = {
 	["preview"] = {key = "panel.menu.preview", label = "Preview", icon = "eye"},
 	["copy-resume-command"] = {key = "panel.menu.copy_resume_command", label = "Copy resume command", icon = "copy", hint = {"ctrl", "y"}},
 	["copy-chat-id"] = {key = "panel.menu.copy_chat_id", label = "Copy chat ID", icon = "hash"},
+	["rename-chat…"] = {key = "panel.menu.rename_chat", label = "Rename…", icon = "pen", hint = {"f2"}},
 	["pin"] = {key = "panel.menu.pin", label = "Pin", icon = "pin"},
 	["unpin"] = {key = "panel.menu.unpin", label = "Unpin", icon = "pin"},
 	["move-to-project…"] = {key = "panel.menu.move_to_project", label = "Move to project…", icon = "folder-go"},
@@ -2505,6 +2507,24 @@ local function confirm_action(s: any, id: string)
 		return
 	end
 	if id == "launch-accept" then if s.pending_plan then launch_route(s, s.pending_plan) end; return end
+	if conf.kind == "rename" then
+		local chat = conf.chat
+		if id == "rename-save" or id == "rename-reset" then
+			local payload_title = if id == "rename-reset" then "" else string.match(conf.field and conf.field.text or "", "^%s*(.-)%s*$") or ""
+			if id == "rename-save" and payload_title == "" then
+				conf.error = i18n.t("panel.rename.blank_error", "Enter a name, or choose Use original name.")
+				return
+			end
+			mutate(s, {op = "chat-rename", uid = chat.uid, title = payload_title, plugin_dir = tern.plugin.dir}, function(data)
+				local fallback = if payload_title ~= "" then payload_title else (chat.original_title or "")
+				local shown = if type(data) == "table" and type(data.title) == "string" and data.title ~= "" then data.title else fallback
+				if s.confirm == conf then s.confirm = nil end
+				if s.preview and s.preview.want == chat.uid then s.preview.title = preview_title(shown) end
+				if payload_title == "" then toast(s, "success", i18n.t("panel.rename.reset_title", "Restored original name"), shown) else toast(s, "success", i18n.t("panel.rename.done_title", "Chat renamed"), shown) end
+			end)
+			return
+		end
+	end
 	local manual = string.match(id, "^copy%-manual%-(%d+)$")
 	if manual then local cmd = (conf.data.manual_commands or {})[tonumber(manual)]; if cmd then copy(s, cmd, i18n.t("panel.resume.what_command", "command")) end; return end
 	if id == "remove-confirm" then
@@ -2536,8 +2556,43 @@ local function confirm_action(s: any, id: string)
 		if chat then mutate(s, {op = "chat-update", uid = chat.uid, archived = true}, function() s.confirm = nil; toast(s, "success", i18n.t("panel.archived.toast_archived", "Archived"), i18n.t("panel.archived.toast_archived_body", "Restore it from Settings → Archived chats.")) end) end
 	end
 end
+local function fork_note(f: any): string
+	if type(f) ~= "table" then return "" end
+	local name = if type(f.title) == "string" and f.title ~= "" then f.title else i18n.t("panel.fork.unknown_source", "an unindexed chat")
+	local source = name
+	if type(f.created_ms) == "number" and f.created_ms > 0 then
+		source = source .. " · " .. os.date("%Y-%m-%d", math.floor(f.created_ms / 1000))
+	end
+	return i18n.t("panel.fork.from", "Forked from {source}", { source = source })
+end
+
+local function open_rename(s: any, chat: any)
+	cancel_flow(s)
+	local buttons = {
+		{id = "cancel", label = i18n.t("common.cancel", "Cancel")},
+		{id = "rename-save", label = i18n.t("panel.rename.btn", "Rename"), variant = "primary"},
+	}
+	local inline = {}
+	if type(chat.original_title) == "string" and chat.original_title ~= "" then
+		table.insert(inline, {id = "rename-reset", label = i18n.t("panel.rename.use_original", "Use original name")})
+	end
+	s.confirm = {
+		kind = "rename",
+		title = i18n.t("panel.rename.title", "Rename chat"),
+		body = {},
+		buttons = buttons,
+		inline = inline,
+		focus = 2,
+		field_focus = true,
+		chat = chat,
+		field = tf.new(chat.title or ""),
+		selected_all = true,
+	}
+end
+
 local function chat_action(s: any, act: string, chat: any)
-	if act == "resume" then resume(s, chat)
+	if act == "rename-chat…" then open_rename(s, chat)
+	elseif act == "resume" then resume(s, chat)
 	elseif act == "preview" then toggle_preview(s, chat)
 	elseif act == "copy-resume-command" then copy(s, chat.resume and chat.resume.command or "", i18n.t("panel.resume.what_resume_command", "resume command"))
 	elseif act == "copy-chat-id" then copy(s, chat.id or chat.uid, i18n.t("panel.resume.what_chat_id", "chat ID"))
@@ -2855,6 +2910,36 @@ end
 local function confirm_key(s: any, k: Key): boolean
 	local conf = s.confirm
 	local n = #conf.buttons
+	if conf.field then
+		if k.name == "escape" then confirm_action(s, "cancel"); return true end
+		if conf.field_focus == false then
+			if k.name == "tab" or k.name == "left" or k.name == "right" or k.name == "up" or k.name == "down" then
+				local dir = if k.name == "left" or k.name == "up" or (k.name == "tab" and k.shift) then -1 else 1
+				local next_i = conf.focus + dir
+				if next_i < 1 or next_i > n then conf.field_focus = true else conf.focus = next_i end
+				return true
+			elseif k.name == "enter" or k.name == "space" then
+				local b = conf.buttons[conf.focus]
+				if b then confirm_action(s, b.id) end
+				return true
+			elseif k.text ~= nil and k.text ~= "" and not k.ctrl and not k.meta then
+				conf.field_focus = true
+			else
+				return false
+			end
+		end
+		if k.name == "tab" then
+			conf.field_focus = false
+			conf.focus = if k.shift then n else 1
+			return true
+		elseif k.name == "enter" then
+			confirm_action(s, "rename-save")
+			return true
+		end
+		local handled, all = input.key(conf.field, conf.selected_all or false, k, tern.runtime.os)
+		conf.selected_all = all
+		return handled
+	end
 	if k.name == "escape" then confirm_action(s, "cancel")
 	elseif k.name == "tab" or k.name == "left" or k.name == "right" then
 		local dir = if k.name == "left" or (k.name == "tab" and k.shift) then -1 else 1
@@ -2982,11 +3067,12 @@ local function list_view(s: any): any
 				props.value = if r.pinned then {ui.span("\u{f08d} ", "icon"), ui.span(fmt.age(r.updated_ms or 0), "muted")} else fmt.age(r.updated_ms or 0)
 				local pr = sv.pr_for_chat(s.prs, r)
 				local host = if type(r.host) == "string" then r.host else ""
-				props.title = fmt.agent_label(r.agent or "") .. " · " .. fmt.path(r.cwd or "") .. (if host ~= "" then " · @" .. host else "") .. (if pr then " · PR #" .. tostring(pr.number) .. " " .. (pr.title or "") else "") .. (if r.pinned then i18n.t("panel.rows.pinned_suffix", " · Pinned") else "")
+				props.title = fmt.agent_label(r.agent or "") .. " · " .. fmt.path(r.cwd or "") .. (if host ~= "" then " · @" .. host else "") .. (if pr then " · PR #" .. tostring(pr.number) .. " " .. (pr.title or "") else "") .. (if r.pinned then i18n.t("panel.rows.pinned_suffix", " · Pinned") else "") .. (if r.forked_from then "\n" .. fork_note(r.forked_from) else "")
 				local snippet = s.mode == "search" and s.query.text ~= "" and type(r.snippet) == "string" and r.snippet ~= ""
 				if snippet then
 					local spans = fmt.snippet_spans(r.snippet, r.title)
 					if pr then table.insert(spans, ui.span(" ")); table.insert(spans, sv.pr_span(pr)) end
+					if r.forked_from then table.insert(spans, ui.span(" ")); table.insert(spans, ui.span("\u{f126} " .. fork_note(r.forked_from), "dim")) end
 					props.detail = spans
 					props.role = "tern-projects.result"
 				else
@@ -3004,6 +3090,10 @@ local function list_view(s: any): any
 					if pr then
 						if #parts > 0 then table.insert(parts, ui.span(" · ", "dim")) end
 						table.insert(parts, sv.pr_span(pr))
+					end
+					if r.forked_from then
+						if #parts > 0 then table.insert(parts, ui.span(" · ", "dim")) end
+						table.insert(parts, ui.span("\u{f126} " .. fork_note(r.forked_from), "dim"))
 					end
 					if #parts > 0 then props.detail = parts end
 					props.role = if child then "tern-projects.child" else "tern-projects.chat"
@@ -3386,6 +3476,7 @@ local function dock_view(s: any): any?
 		if r.pinned then table.insert(heading, ui.el("span", {class = "tp-pin", title = i18n.t("panel.pin.pinned", "Pinned"), aria = i18n.t("panel.pin.pinned", "Pinned")}, {ui.node("icon", {name = "pin"})})) end
 		table.insert(kids, ui.el("div", {class = "tp-dock-h"}, heading))
 		table.insert(kids, ui.node("text", {text = meta, truncate = "end", role = "tern-projects.dock-meta"}))
+		if r.forked_from then table.insert(kids, ui.node("text", {text = "\u{f126} " .. fork_note(r.forked_from), truncate = "end", title = fork_note(r.forked_from), role = "tern-projects.dock-meta"})) end
 		local where = {ui.node("text", {text = display_path(r.cwd or "", math.max(18, (s.cols or 44) - 12)), truncate = "start", grow = 1, title = r.cwd, role = "tern-projects.dock-path"})}
 		if type(r.branch) == "string" and r.branch ~= "" then table.insert(where, ui.node("text", {text = "⎇ " .. r.branch, title = r.branch, truncate = "end", role = "tern-projects.dock-branch"})) end
 		table.insert(kids, ui.el("div", {class = "tp-dock-where"}, where))
@@ -3647,20 +3738,36 @@ function builders.refresh_open_overlays(s: any)
 	end
 	workspaces.refresh_locale(s)
 end
+local function rename_body(conf: any, inline: {any}): {any}
+	local chat = conf.chat
+	local tool = fmt.agent_label(chat.agent or "")
+	local is_omp = chat.agent == "omp" and (type(chat.host) ~= "string" or chat.host == "")
+	local effect = if is_omp then i18n.t("panel.rename.note_omp", "Renames the title in OMP too. A session open in another OMP process cannot be renamed until it is closed.") else i18n.t("panel.rename.note_local", "Only Projects shows this name; {tool} keeps its own title.", { tool = tool })
+	local note = if type(chat.original_title) == "string" and chat.original_title ~= "" then i18n.t("panel.rename.original_prefix", "Original name: {name}.", { name = chat.original_title }) .. " " .. effect else effect
+	local body = {
+		ui.node("input", {key = "rename-name", text = conf.field.text, cursor = tf.utf16(conf.field), anchor = if conf.selected_all then 0 else nil, placeholder = chat.original_title or i18n.t("panel.rename.placeholder", "Chat name"), aria = i18n.t("panel.rename.title", "Rename chat"), role = "tern-projects.field"}),
+		c.note(note, "muted"),
+	}
+	if #inline > 0 then table.insert(body, ui.el("div", {key = "reset", class = "tp-row"}, inline)) end
+	return body
+end
+
 local function confirm_view(s: any): any
 	local conf = s.confirm
 	local busy = s.busy and conf.kind ~= "update" and conf.kind ~= "auto-install"
-	local buttons = {}
+	local cancel, actions, inline = {}, {}, {}
 	for i, b in conf.buttons do
-		if i == 2 then table.insert(buttons, c.grow()) end
-		table.insert(buttons, c.button(if busy then (if b.id == "cancel" then i18n.t("common.hide", "Hide") else s.busy_label or i18n.t("common.working", "Working…")) else b.label, "confirm=" .. b.id, {key = b.id, variant = if b.id == "cancel" then "ghost" else b.variant, focused = conf.focus == i, disabled = b.disabled or (busy and b.id ~= "cancel")}))
+		table.insert(if b.id == "cancel" then cancel else actions, c.button(if busy then (if b.id == "cancel" then i18n.t("common.hide", "Hide") else s.busy_label or i18n.t("common.working", "Working…")) else b.label, "confirm=" .. b.id, {key = b.id, variant = if b.id == "cancel" then "ghost" else b.variant, focused = (not conf.field_focus) and conf.focus == i, disabled = b.disabled or (busy and b.id ~= "cancel")}))
 	end
-	local body = table.clone(conf.body)
+	for _, b in conf.inline or {} do
+		table.insert(inline, c.button(b.label, "confirm=" .. b.id, {key = b.id, variant = "ghost", size = "sm", disabled = b.disabled or busy}))
+	end
+	local body = if conf.field then rename_body(conf, inline) else table.clone(conf.body)
 	if busy then table.insert(body, ui.el("div", {class = "tp-loading"}, {ui.node("spinner", {style = "ring"}), ui.el("span", {text = i18n.t("panel.busy.dialog_note", "{label} You can hide this dialog; the change will continue.", { label = s.busy_label or i18n.t("common.working", "Working…") })})})) end
 	if conf.error then table.insert(body, c.banner("op-error", "error", "warn", conf.error)) end
 	return ui.node("overlay", {key = "confirm:" .. conf.kind, modal = true, size = "sm", head = conf.title, role = "tern-projects.dialog"}, {
 		ui.el("div", {key = "body", class = "tp-form"}, body),
-		c.footer(buttons),
+		c.footer(actions, cancel),
 	})
 end
 local function menu_view(s: any): any
@@ -3700,6 +3807,7 @@ local function preview_view(s: any): any
 	else
 		local label = if type(data.label) == "string" then data.label else i18n.t("agent.fallback", "Agent")
 		table.insert(kids, ui.el("div", {key = "meta", class = "tp-chat-meta", text = label .. " · " .. fmt.path(tostring(data.cwd or ""))}))
+		if p.forked_from then table.insert(kids, ui.el("div", {key = "fork", class = "tp-chat-meta", text = "\u{f126} " .. fork_note(p.forked_from)})) end
 		local hidden = tonumber(data.hidden) or 0
 		if hidden > 0 then
 			table.insert(kids, ui.el("div", {key = "hidden", class = "tp-chat-meta", text = i18n.plural("panel.preview.earlier_omitted", hidden, "{count} earlier message omitted", "{count} earlier messages omitted")}))
@@ -3832,6 +3940,7 @@ end
 -- Block --------------------------------------------------------------------------------------------
 
 local panel: BlockDef<any> = {
+	features = {"edit"},
 	init = function(cx, args, saved)
 		-- A reopened pane keeps the folder it was retargeted to, and the last Recents scope.
 		local carried_cwd = if type(saved) == "table" and type(saved.ctx_cwd) == "string" then saved.ctx_cwd else nil
@@ -4034,6 +4143,7 @@ local panel: BlockDef<any> = {
 		end
 		if s.mode == "settings" then return settings_key(s, k) end
 		if name == "f10" and k.shift then open_menu(s, nil); return true end
+		if name == "f2" then local row = s.rows[s.sel or ""]; if row and row.kind == "session" then open_rename(s, row.ref) end; return true end
 		if name == "up" or name == "down" then nav(s, if name == "up" then -1 else 1); return true end
 		if name == "page_up" or name == "page_down" then for _ = 1, 10 do nav(s, if name == "page_up" then -1 else 1); if s.loading then break end end; return true end
 		if name == "enter" then activate(s, s.sel); return true end
@@ -4114,7 +4224,14 @@ local panel: BlockDef<any> = {
 		if name == "focus" or name == "edit" then
 			if s.busy then return end
 			local field
-			if s.editor and not s.editor.browser then
+			if s.confirm and s.confirm.field and string.match(id, "rename%-name$") then
+				field = s.confirm.field
+				s.confirm.field_focus = true
+				if name == "focus" then cx:frame({{"focus", id}})
+				elseif input.edit(field, ev) then s.confirm.selected_all = false end
+				cx:render()
+				return
+			elseif s.editor and not s.editor.browser then
 				if id ~= NAME_FIELD then return end
 				if name == "focus" then s.editor.focus = "name" end
 				if s.editor.focus ~= "name" then return end
@@ -4184,6 +4301,9 @@ local panel: BlockDef<any> = {
 local handle_key, handle_event = panel.key, panel.event
 panel.key = function(s, k, cx)
 	local handled = handle_key(s, k, cx)
+	local copy_text, want_paste = input.take_clipboard()
+	if copy_text then cx:copy(copy_text) end
+	if want_paste then cx:open("tern-projects://paste?") end
 	follow_preview(s)
 	return handled
 end

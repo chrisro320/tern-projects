@@ -313,6 +313,10 @@ fn cleanup_cache(db_path: &Path, chat: &Chat, plan: &Plan) -> Result<Vec<String>
             }
         }
     }
+    for uid in &uids {
+        tx.execute("DELETE FROM library.chat_titles WHERE uid=?", [uid])?;
+        tx.execute("DELETE FROM library.omp_original_titles WHERE uid=?", [uid])?;
+    }
     tx.commit()?;
     Ok(uids)
 }

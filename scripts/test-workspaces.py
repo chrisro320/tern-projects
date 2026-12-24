@@ -43,6 +43,7 @@ tern = {
 local projects, checkouts, pending, calls, pid = {}, {}, {}, {}, 10
 local roots = {["/tmp/ws-test/repo/app"] = "/tmp/ws-test/repo"}
 local root_failures, snapshot_error, roots_error = {}, nil, nil
+local detail_clean_names = {}
 local agent_panel, agent_snapshots = nil, {}
 local active_workspace, peak_workspace = 0, 0
 local modules = {
@@ -104,7 +105,9 @@ local function settle(index)
         elseif r.action == "roots" then
             err = roots_error
             for _, path in r.paths do data[path] = if root_failures[path] then {error = root_failures[path]} else {source = roots[path] or path} end
-        elseif r.action == "details" then data = {changes = {"one.txt"}, commits = {count = 2, titles = {"one", "two"}, head = "fixture-head"}, token = "detail-token"}
+        elseif r.action == "details" then
+            if detail_clean_names[r.name] then data = {changes = {}, commits = {count = 0, titles = {}, head = "fixture-head"}, token = "clean-token-" .. r.name}
+            else data = {changes = {"one.txt"}, commits = {count = 2, titles = {"one", "two"}, head = "fixture-head"}, token = "detail-token"} end
         elseif r.action == "preview" then data = {source = "/tmp/ws-test/other", applied = {}, merged = {}, conflicts = {}, details = {}, token = "preview-token"}
         elseif r.action == "authorize" then
             for _, c in checkouts do if c.name == r.name then data = table.clone(c) end end
@@ -284,18 +287,52 @@ workspaces.refresh(s); flush()
 local nodes = view(s)
 check(has_text(nodes, "Not in a project"), "zero projects still shows existing checkouts")
 check(not has_text(nodes, "Add a project to see its workspaces"), "existing checkouts suppress the misleading empty state")
+local function plain_text(v)
+    if type(v) == "string" then return v end
+    if type(v) == "table" then
+        if v.props and type(v.props.text) == "string" then return v.props.text end
+        local out = ""
+        for _, part in ipairs(v) do out = out .. plain_text(part) end
+        return out
+    end
+    return ""
+end
+local folded_add_buttons = 0
+for _, n in nodes do
+    if n.props.actions and n.props.actions.click and string.find(n.props.actions.click, "ws=add-project:", 1, true) then folded_add_buttons += 1 end
+end
+check(folded_add_buttons == 0 and s.workspaces.rows["source:/tmp/ws-test/repo"] ~= nil, "Not in a project sources start folded without exposing Add as project")
+local source_headers = {}
+for _, key in s.workspaces.order do
+    local row = s.workspaces.rows[key]
+    if row and row.kind == "toggle" and string.sub(key, 1, 7) == "source:" then table.insert(source_headers, key) end
+end
+check(#source_headers == 3, "three unassigned source group headers are present")
+for _, key in source_headers do workspace_action(s, "toggle", key) end
+nodes = view(s)
 local add_buttons, checkout_rows = 0, {}
 for _, n in nodes do
     if n.props.actions and n.props.actions.click and string.find(n.props.actions.click, "ws=add-project:", 1, true) then add_buttons += 1 end
-    if n.kind == "item" and string.sub(n.props.key, 1, 9) == "checkout:" then checkout_rows[n.props.key] = n end
+    if n.kind == "item" and string.sub(n.props.key or "", 1, 9) == "checkout:" then checkout_rows[n.props.key] = n end
 end
-check(add_buttons == 3, "one Add as project button per source, including an unresolved source")
-check(#s.workspaces.order == 8, "every checkout and Add as project action has a navigable row")
+check(add_buttons == 3, "one Add as project button per source once groups are unfolded, including an unresolved source")
+local expected_unassigned = {
+    "checkout:unassigned:/tmp/ws-test/repo:parent",
+    "checkout:unassigned:/tmp/ws-test/repo:child",
+    "checkout:unassigned:/tmp/ws-test/other:other",
+    "checkout:unassigned:/tmp/ws-test/other:orphan",
+    "checkout:unassigned:/tmp/ws-test/missing:unknown",
+}
+local all_navigable = true
+for _, key in expected_unassigned do
+    if s.workspaces.rows[key] == nil or checkout_rows[key] == nil then all_navigable = false end
+end
+check(all_navigable, "every unfolded checkout is a navigable rendered row")
 check(detail_calls() == 5, "unassigned checkout details are fetched on first load")
 check(peak_workspace == 3, "detail requests use the existing three-process cap")
-check(string.find(checkout_rows["checkout:unassigned:/tmp/ws-test/repo:child"].props.label, string.rep("\u{00a0}", 4), 1, true) == 1, "fork lineage is retained")
+check(string.find(checkout_rows["checkout:unassigned:/tmp/ws-test/repo:child"].props.role or "", "ws-row-2", 1, true) ~= nil, "fork lineage is rendered at child depth")
 check(checkout_rows["checkout:unassigned:/tmp/ws-test/other:orphan"] ~= nil, "missing parents do not hide checkouts")
-check(string.find(checkout_rows["checkout:unassigned:/tmp/ws-test/repo:parent"].props.detail, "1 source changes · 2 commits not brought back", 1, true) ~= nil, "unassigned rows show source and commit counts")
+check(string.find(plain_text(checkout_rows["checkout:unassigned:/tmp/ws-test/repo:parent"].props.title), "1 source changes · 2 commits not brought back", 1, true) ~= nil and string.find(plain_text(checkout_rows["checkout:unassigned:/tmp/ws-test/repo:parent"].props.detail), "1 changed", 1, true) ~= nil, "unassigned rows show source and commit counts")
 workspaces.refresh(s); flush()
 check(detail_calls() == 5, "unchanged unassigned details stay cached")
 checkouts[1].touched = "2026-11-12T01:00:00Z"
@@ -342,10 +379,18 @@ projects = {{id = "git-subfolder", name = "App", folders = {"/tmp/ws-test/repo/a
 workspaces.library_changed(s); flush()
 s.workspaces.locations["/mount/other/sub"] = "/mount/other/sub"
 s.workspaces.agents = {{pane = 99, cwd = "/mount/other/sub", state = "waiting_input", live = true, title = "mock"}}
-check(has_text(view(s), "\u{00a0}\u{00a0}\u{00a0}\u{00a0}Waiting for you"), "agents also render under unassigned checkouts")
+local function agent_state_text()
+    for _, n in view(s) do
+        if n.kind == "item" and type(n.props.key) == "string" and string.sub(n.props.key, 1, 6) == "agent:" then
+            return plain_text(n.props.value)
+        end
+    end
+    return ""
+end
+check(agent_state_text() == "Waiting for you", "agents also render under unassigned checkouts with state label")
 for state, label in {working = "Working", idle = "Idle", done = "Done", failed = "Failed"} do
     s.workspaces.agents[1].state = state
-    check(has_text(view(s), string.rep("\u{00a0}", 4) .. label), "agent state labels are English-only")
+    check(agent_state_text() == label, "agent state labels reflect current agent state")
 end
 s.workspaces.agents[1].state = "waiting_input"
 workspace_action(s, "preview", "other")
@@ -354,11 +399,11 @@ workspace_action(s, "remove", "other")
 check(s.workspaces.dialog == nil, "unassigned removal keeps the live-agent guard")
 s.workspaces.locations = {}
 s.workspaces.agents[1].cwd = "/mount/other/missing-subfolder"
-check(has_text(view(s), string.rep("\u{00a0}", 4) .. "Waiting for you"), "unresolved checkout descendants remain grouped")
+check(agent_state_text() == "Waiting for you", "unresolved checkout descendants remain grouped")
 workspace_action(s, "remove", "other")
 check(s.workspaces.dialog == nil, "deleted agent subfolders still block removal")
 s.workspaces.agents[1].cwd = "/mount/other-sibling/missing"
-check(not has_text(view(s), string.rep("\u{00a0}", 4) .. "Waiting for you"), "unrelated unresolved cwds are not grouped")
+check(agent_state_text() == "", "unrelated unresolved cwds are not grouped")
 s.workspaces.agents = {}
 workspace_action(s, "changes", "other"); flush()
 check(has_text(all_nodes({workspaces.layer(s)}), "Source changes"), "source-change dialog labels are English-only")
@@ -591,6 +636,57 @@ end
  sp.picker.selected = "custom:omp-astra"
  action(sp, "choose"); flush()
  check(sp.settings.default_harness == "custom:omp-astra", "choosing a custom command sets it as default")
+checkouts = {checkout("clean-a", "/tmp/ws-clean"), checkout("clean-b", "/tmp/ws-clean"), checkout("dirty-c", "/tmp/ws-clean")}
+projects = {{id = "cleanup-proj", name = "CleanupProj", folders = {"/tmp/ws-clean"}}}
+detail_clean_names = {["clean-a"] = true, ["clean-b"] = true}
+local cs = start("workspaces")
+agent_panel = cs
+workspaces.event(cs, {ev = "action", act = "workspace-agents", value = {visible = true, agents = {}}})
+workspaces.refresh(cs); flush()
+cs.workspaces.visible = true
+view(cs); flush(); view(cs)
+check(cs.workspaces.agents_ready and not cs.workspaces.agents_unknown, "cleanup fixture has known native agent state")
+check(cs.workspaces.rows["synthetic:project:cleanup-proj:cleanup"] ~= nil and cs.workspaces.rows["synthetic:project:cleanup-proj:cleanup"].kind == "cleanup", "group offers Clean up row when clean workspaces exist")
+workspace_action(cs, "cleanup", "project:cleanup-proj")
+local clean_dialog = cs.workspaces.dialog
+check(clean_dialog ~= nil and clean_dialog.kind == "cleanup" and #clean_dialog.items == 2, "Clean up dialog lists only the two clean workspaces")
+local clean_buttons = {}
+for _, b in clean_dialog.buttons do clean_buttons[b.id] = true end
+check(clean_buttons["cleanup"] and clean_buttons["cancel"], "Clean up dialog has remove and cancel actions")
+local warn_text = "Ignored files, caches (including node_modules), and files over 100 MB are NOT counted in source changes. They are deleted too."
+check(has_text(all_nodes({workspaces.layer(cs)}), warn_text), "Clean up dialog warns about ignored files and large caches")
+workspace_action(cs, "dialog", "cleanup")
+local remove_before = count_action("remove")
+local guard = 0
+while count_action("remove") < remove_before + 1 and #pending > 0 do
+    settle()
+    guard += 1
+    assert(guard < 200, "cleanup first removal request never started")
+end
+check(count_action("remove") == remove_before + 1, "first clean removal request was sent")
+workspace_action(cs, "dialog", "cancel")
+flush()
+check(count_action("remove") == remove_before + 1 and not cs.workspaces.busy, "cancelling after first removal does not send next removal and clears busy")
+local dirty_remove_sent = false
+for _, p in calls do if p.op == "workspaces" and p.request.action == "remove" and p.request.name == "dirty-c" then dirty_remove_sent = true end end
+check(not dirty_remove_sent, "dirty checkout is never sent to remove during Clean up")
+local last_toast = toasts[#toasts]
+check(last_toast ~= nil and type(last_toast.title) == "string" and string.find(last_toast.title, "1 removed, 1 skipped", 1, true) ~= nil, "cancelled Clean up reports one removed and one skipped summary")
+checkouts = {checkouts[2], checkouts[3]}
+workspaces.refresh(cs); flush()
+cs.workspaces.visible = true
+workspaces.refresh(cs); flush()
+view(cs); flush(); view(cs)
+local remove_before_full = count_action("remove")
+workspace_action(cs, "cleanup", "project:cleanup-proj")
+check(cs.workspaces.dialog ~= nil and cs.workspaces.dialog.kind == "cleanup" and #cs.workspaces.dialog.items == 1, "remaining clean workspace alone is listed on second Clean up")
+workspace_action(cs, "dialog", "cleanup")
+flush()
+check(count_action("remove") == remove_before_full + 1 and cs.workspaces.busy == false and cs.workspaces.dialog == nil, "uncancelled Clean up removes the one clean workspace and closes dialog")
+local full_toast = toasts[#toasts]
+check(full_toast ~= nil and type(full_toast.title) == "string" and full_toast.title == "Workspace removed", "single clean removal shows singular success toast")
+detail_clean_names = {}
+
 print("Workspace frontend: " .. tostring(assertions) .. " assertions passed (no model or network)")
 '''
     modules = []

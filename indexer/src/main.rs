@@ -21,6 +21,7 @@ mod transcript;
 mod workspaces;
 mod prs;
 mod remote;
+mod omp_agy;
 
 use adapters::Adapter;
 use anyhow::{Context, Result};
@@ -137,6 +138,9 @@ fn run_index(db_path: &Path, home: &Path) {
     let mut changed: usize = 0;
     let mut removed: usize = 0;
     let mut errors: Vec<serde_json::Value> = Vec::new();
+    if let Err(e) = omp_agy::refresh(&conn, home) {
+        errors.push(json!({"error": format!("OMP ACP link scan failed: {e:#}")}));
+    }
     let mut git_cache: HashMap<String, git::GitInfo> = HashMap::new();
 
     let mut adapters: Vec<Box<dyn Adapter>> = vec![
@@ -226,8 +230,10 @@ fn run_index(db_path: &Path, home: &Path) {
                             )?);
                         }
                         let resume_json = serde_json::to_string(&parsed.resume)?;
-                        let uid = if host.is_empty() { format!("{}:{}", agent, parsed.id) }
-                            else { format!("{}:{}@{}", agent, parsed.id, host) };
+                        let make_uid = |id: &str| if host.is_empty() { format!("{agent}:{id}") }
+                            else { format!("{agent}:{id}@{host}") };
+                        let uid = make_uid(&parsed.id);
+                        let forked_from = parsed.forked_from.as_deref().map(make_uid).filter(|parent| *parent != uid);
 
                         db::upsert_session(&conn, &db::UpsertData {
                             uid: &uid,
@@ -248,6 +254,7 @@ fn run_index(db_path: &Path, home: &Path) {
                             resume_json: &resume_json,
                             body: &parsed.body,
                             source_version: &cand.version,
+                            forked_from: forked_from.as_deref(),
                         })?;
                         adapter_changed += 1;
                     }
@@ -353,6 +360,9 @@ fn run_library(db_path: &Path, home: &Path) -> Result<serde_json::Value> {
         Request::ProjectRemove { id } => library::Library::open(db_path)?.remove_project(&id),
         Request::ChatUpdate { uid, pinned, archived, assignment } => {
             library::Library::open(db_path)?.update_chat(&uid, pinned, archived, assignment)
+        }
+        Request::ChatRename { uid, title, plugin_dir } => {
+            library::rename_chat(db_path, home, &uid, &title, plugin_dir.as_deref())
         }
         Request::Archived { limit, offset } => sessions::archived(db_path, &home_str, limit, offset),
         Request::SettingsUpdate { default_harness, icon_style, custom_commands } => {

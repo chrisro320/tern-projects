@@ -649,3 +649,52 @@ fn agy_reindexes_when_existing_chunk_text_or_offsets_change_in_place() {
     assert_eq!(from_inc["sessions"][0]["messages"], 7);
     assert_eq!(from_inc["sessions"][0]["last_assistant"], "MMA");
 }
+
+#[test]
+fn forks_track_parents_by_id_and_file_across_reindexing() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = make_home_with_dbs(&tmp);
+    let db = home.join("index.sqlite");
+    let omp = home.join(".omp/agent/sessions/myproject");
+    let chat = |id: &str, parent: &str| format!("{}\n{}\n",
+        json!({"type":"session","id":id,"cwd":"/home/user/repos/myproject","timestamp":1717300000000i64,"parentSession":parent}),
+        json!({"type":"message","timestamp":1717236003000i64,"message":{"role":"user","content":[{"type":"text","text":"First message"}]}}));
+    let child = omp.join("branch.jsonl");
+    std::fs::write(&child, chat("branch-id", "session-omp1")).unwrap();
+    std::fs::write(omp.join("grandchild.jsonl"), chat("grandchild", child.to_str().unwrap())).unwrap();
+    std::fs::write(omp.join("missing.jsonl"), chat("missing", "/moved/2024-01-01_gone.jsonl")).unwrap();
+    std::fs::write(home.join(".pi/agent/sessions/piproject/fork.jsonl"), chat("fork", "pi-session1")).unwrap();
+    let rollout = home.join(".codex/fork.jsonl");
+    std::fs::write(&rollout, format!("{}\n{}\n",
+        json!({"type":"session_meta","payload":{"id":"branch","forked_from_id":"codex-thread-1"}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Branch"}]}}))).unwrap();
+    rusqlite::Connection::open(home.join(".codex/state_5.sqlite")).unwrap().execute(
+        "INSERT INTO threads(id,title,preview,source,updated_at_ms,rollout_path) VALUES('branch','Fork','Branch','direct',100,?)",
+        [rollout.to_str().unwrap()],
+    ).unwrap();
+    let forks = || -> std::collections::HashMap<String, serde_json::Value> {
+        run_cmd(&db, &home, &["query", "--limit", "100"])["sessions"].as_array().unwrap().iter()
+            .map(|s| (s["uid"].as_str().unwrap().to_owned(), s["forked_from"].clone())).collect()
+    };
+    assert_eq!(run_cmd(&db, &home, &["index"])["errors"], json!([]));
+    let seen = forks();
+    assert_eq!(seen["omp:branch-id"], json!({"uid":"omp:session-omp1","title":"OMP indexer session","created_ms":1717236000000i64}));
+    assert_eq!(seen["omp:grandchild"]["uid"], "omp:branch-id");
+    assert_eq!(seen["omp:grandchild"]["created_ms"], 1717300000000i64);
+    assert_eq!(seen["omp:missing"], json!({"uid":"omp:gone"}));
+    assert_eq!(seen["pi:fork"]["uid"], "pi:pi-session1");
+    assert_eq!(seen["codex:branch"]["title"], "Build Codex FTS adapter");
+    assert!(seen["omp:session-omp1"].is_null());
+    let lib = rusqlite::Connection::open(home.join("library.sqlite")).unwrap();
+    lib.execute_batch("INSERT INTO chat_titles VALUES('codex:codex-thread-1','First attempt')").unwrap();
+    assert_eq!(forks()["codex:branch"]["title"], "First attempt");
+    let index = rusqlite::Connection::open(&db).unwrap();
+    index.execute_batch("DROP TABLE session_forks").unwrap();
+    assert!(run_cmd(&db, &home, &["index"])["changed"].as_i64().unwrap() > 0);
+    assert_eq!(forks()["omp:branch-id"], seen["omp:branch-id"]);
+    assert_eq!(index.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    std::fs::write(&child, chat("branch-id", "")).unwrap();
+    run_cmd(&db, &home, &["index"]);
+    assert!(forks()["omp:branch-id"].is_null());
+}

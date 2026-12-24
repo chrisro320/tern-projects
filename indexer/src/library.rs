@@ -6,6 +6,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const TITLE_TABLES: &str =
+    "CREATE TABLE IF NOT EXISTS chat_titles(uid TEXT PRIMARY KEY,title TEXT NOT NULL);
+     CREATE TABLE IF NOT EXISTS omp_original_titles(uid TEXT PRIMARY KEY,title TEXT NOT NULL);";
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
@@ -34,6 +40,11 @@ pub enum Request {
         pinned: Option<bool>,
         archived: Option<bool>,
         assignment: Option<Assignment>,
+    },
+    ChatRename {
+        uid: String,
+        title: String,
+        plugin_dir: Option<String>,
     },
     Archived {
         limit: i64,
@@ -217,6 +228,7 @@ impl Library {
                     "unsupported library schema version {version}; library was not overwritten"
                 );
             }
+            tx.execute_batch(TITLE_TABLES)?;
             if version < 2 {
                 validate_library(&tx)?;
                 tx.execute_batch(
@@ -244,12 +256,21 @@ impl Library {
                 version == 3,
                 "unsupported library schema version {version}; library was not overwritten"
             );
-            validate_library(&conn)?;
+            let count: i64 = conn.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('chat_titles','omp_original_titles')",
+                [], |r| r.get(0),
+            )?;
+            if count < 2 {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                tx.execute_batch(TITLE_TABLES)?;
+                validate_library(&tx)?;
+                tx.commit()?;
+            } else {
+                validate_library(&conn)?;
+            }
         }
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        let lib = Self { conn };
-        lib.settings()?;
-        Ok(lib)
+        Ok(Self { conn })
     }
     pub fn projects(&self) -> Result<Vec<Project>> {
         let mut stmt = self
@@ -288,9 +309,11 @@ impl Library {
             .context("project no longer exists")
     }
     pub fn settings(&self) -> Result<Value> {
+        Self::read_settings(&self.conn)
+    }
+    fn read_settings(conn: &Connection) -> Result<Value> {
         let get = |key: &str| -> Result<Option<Value>> {
-            let raw: Option<String> = self
-                .conn
+            let raw: Option<String> = conn
                 .query_row("SELECT value FROM settings WHERE key=?", [key], |r| {
                     r.get(0)
                 })
@@ -578,8 +601,110 @@ impl Library {
     }
 }
 
+fn bun_tool(home: &Path, name: &str) -> Option<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::iter::once(home.join(".bun/bin"))
+        .chain(std::env::split_paths(&path).filter(|dir| dir.is_absolute()))
+        .map(|dir| dir.join(&file))
+        .find(|file| crate::harnesses::executable_file(file))
+}
+
+fn rename_omp(home: &Path, plugin_dir: Option<&str>, session: &Path, cwd: &str, title: &str) -> Result<String> {
+    let bun = bun_tool(home, "bun").context("Bun is required to rename an OMP session")?;
+    let script = plugin_dir.map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+        .join("scripts/rename-omp-session.mjs");
+    anyhow::ensure!(script.is_absolute() && script.is_file(), "OMP rename helper not found");
+    let mut cmd = Command::new(bun);
+    cmd.arg(script).arg("--session").arg(session).arg("--cwd").arg(cwd).arg("--title").arg(title);
+    if let Some(omp) = bun_tool(home, "omp") {
+        cmd.arg("--omp-bin").arg(omp);
+    }
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().context("Starting OMP rename helper")?;
+    let start = Instant::now();
+    while child.try_wait()?.is_none() {
+        if start.elapsed() >= Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("OMP rename timed out");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = child.wait_with_output()?;
+    anyhow::ensure!(output.status.success(), "OMP rename helper failed: {}", output.status);
+    let response: Value = serde_json::from_slice(&output.stdout).context("Invalid OMP rename response")?;
+    if response["ok"] != true {
+        if response["reason"] == "in_use" {
+            bail!("This chat is open in another OMP process. Rename it in OMP or close it and try again.");
+        }
+        bail!("{}", response["message"].as_str().unwrap_or("OMP could not rename this session"));
+    }
+    let title = response["title"].as_str().filter(|s| !s.trim().is_empty())
+        .context("OMP returned an empty session title")?;
+    Ok(title.to_owned())
+}
+
+pub fn rename_chat(db: &Path, home: &Path, uid: &str, title: &str, plugin_dir: Option<&str>) -> Result<Value> {
+    anyhow::ensure!(!uid.is_empty(), "missing chat UID");
+    let title = crate::text::one_line(title, 120);
+    let _lock = crate::operation_lock(db)?;
+    let lib = Library::open(db)?;
+    let mut index = crate::db::open(db)?;
+    let (agent, host, source, cwd, current): (String, String, String, String, String) = index.query_row(
+        "SELECT agent,host,source,cwd,title FROM sessions WHERE uid=?", [uid],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    ).optional()?.context("Chat not found. Refresh the index and try again.")?;
+    if agent != "omp" || !host.is_empty() {
+        if title.is_empty() {
+            lib.conn.execute("DELETE FROM chat_titles WHERE uid=?", [uid])?;
+            return Ok(json!({"ok":true,"title":null}));
+        }
+        lib.conn.execute(
+            "INSERT INTO chat_titles(uid,title) VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET title=excluded.title",
+            params![uid, title],
+        )?;
+        return Ok(json!({"ok":true,"title":title}));
+    }
+
+    let session = Path::new(source.strip_prefix("omp:").context("Unexpected OMP source")?);
+    let session = crate::delete::safe_path(&home.join(".omp/agent/sessions"), session, false)?;
+    anyhow::ensure!(
+        session.extension().is_some_and(|ext| ext == "jsonl")
+            && crate::adapters::omp::header_id(&session).is_some_and(|id| uid.strip_prefix("omp:") == Some(&id)),
+        "OMP session changed. Refresh the index and try again."
+    );
+    let original = lib.conn.query_row(
+        "SELECT title FROM omp_original_titles WHERE uid=?", [uid], |r| r.get::<_, String>(0),
+    ).optional()?.unwrap_or(current);
+    let requested = if title.is_empty() { &original } else { &title };
+    anyhow::ensure!(!requested.trim().is_empty(), "OMP session name cannot be blank");
+    index.execute("ATTACH DATABASE ? AS library", [path(db).to_string_lossy().as_ref()])?;
+    let stored = rename_omp(home, plugin_dir, &session, &cwd, requested)?;
+    let tx = index.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute("UPDATE sessions SET title=?1 WHERE uid=?2", params![stored, uid])?;
+    tx.execute(
+        "UPDATE sessions_fts SET title=?1,body=?1 || substr(body,instr(body,char(10)))
+         WHERE rowid=(SELECT rowid FROM sessions WHERE uid=?2)",
+        params![stored, uid],
+    )?;
+    tx.execute("DELETE FROM library.chat_titles WHERE uid=?", [uid])?;
+    if stored == original || title.is_empty() {
+        tx.execute("DELETE FROM library.omp_original_titles WHERE uid=?", [uid])?;
+    } else if !original.trim().is_empty() {
+        tx.execute(
+            "INSERT OR IGNORE INTO library.omp_original_titles(uid,title) VALUES(?,?)",
+            params![uid, original],
+        )?;
+    }
+    tx.commit()?;
+    Ok(json!({"ok":true,"title":stored}))
+}
+
 fn validate_library(conn: &Connection) -> Result<()> {
     validate_schema(conn)?;
+    Library::read_settings(conn)?;
     let malformed: i64 = conn.query_row("SELECT count(*) FROM chat_state WHERE assignment NOT IN ('automatic','project','none') OR (assignment='project' AND project_id IS NULL) OR (assignment!='project' AND project_id IS NOT NULL)", [], |r| r.get(0))?;
     anyhow::ensure!(malformed == 0, "malformed library chat assignments");
     Ok(())
@@ -617,6 +742,8 @@ fn validate_schema(conn: &Connection) -> Result<()> {
         ("settings", &[("key", "TEXT", 1), ("value", "TEXT", 0)]),
         ("project_chats", &[("project_id", "INTEGER", 1), ("uid", "TEXT", 2)]),
         ("ignored_sources", &[("path", "TEXT", 1), ("resolved", "TEXT", 0)]),
+        ("chat_titles", &[("uid", "TEXT", 1), ("title", "TEXT", 0)]),
+        ("omp_original_titles", &[("uid", "TEXT", 1), ("title", "TEXT", 0)]),
     ];
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (table, expected) in tables {

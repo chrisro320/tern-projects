@@ -178,6 +178,7 @@ impl Adapter for AgyAdapter {
             return Ok(None);
         };
         Ok(Some(Parsed {
+            forked_from: None,
             id: id.to_owned(),
             title: one_line(&title, 120),
             cwd,

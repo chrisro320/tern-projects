@@ -187,6 +187,7 @@ impl Adapter for CursorAdapter {
         };
 
         Ok(Some(Parsed {
+            forked_from: None,
             id: id.to_string(),
             title,
             cwd,

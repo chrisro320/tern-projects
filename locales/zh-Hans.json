@@ -149,10 +149,6 @@
     "other_session_title": "智能体在其他会话中",
     "other_session_body": "请切换到对应会话后再聚焦。"
   },
-  "workspace_agents": {
-    "closed_title": "智能体窗格已关闭",
-    "closed_body": "最后记录的结果保留在工作区中。"
-  },
   "backend": {
     "building": "正在构建 Rust 后端…",
     "read_sources_failed": "无法读取后端源码：{err}",
@@ -347,7 +343,7 @@
     "membership_error": "无法加载工作区项目归属：{err}",
     "row_changes": "{count} 处源更改",
     "row_commits": " · {count} 个未带回提交",
-    "row_details_unavailable": " · 详情不可用",
+    "row_details_unavailable": "详情不可用",
     "source_unavailable": "源目录不可用：{err}",
     "new_workspace": "新建工作区",
     "unassigned_header": "未归属项目",
@@ -357,7 +353,37 @@
     "field_branch_label": "新分支名称",
     "field_workspace_label": "工作区名称",
     "field_aria": "工作区或分支名称",
-    "busy_note": "正在处理…即使关闭面板或重载插件，操作仍会继续。"
+    "busy_note": "正在处理…即使关闭面板或重载插件，操作仍会继续。",
+    "agent_count": "{count} 个代理",
+    "changed_count": "{count} 处更改",
+    "cleanup_busy": "正在清理…按取消会停止下一项移除；已送出的移除会完成。",
+    "cleanup_count": "{count} 个未更改工作区",
+    "cleanup_note": "要从 {group} 移除这些工作区吗？每个工作区都没有源更改、没有待保存提交且没有进行中的代理。源文件夹不会被删除。",
+    "cleanup_remove": "移除 {count}",
+    "cleanup_removed": "已移除",
+    "cleanup_result": "清理结果",
+    "cleanup_skipped": "已跳过",
+    "cleanup_stopped": "清理已停止",
+    "cleanup_success": "{count} 个工作区已移除",
+    "cleanup_summary": "清理：已移除 {removed} 个，已跳过 {skipped} 个",
+    "cleanup_tip": "移除没有源更改、没有待保存提交且没有进行中的代理的工作区",
+    "cleanup_title": "清理 {group}",
+    "cleanup_warning": "被忽略的文件、缓存（包括 node_modules）以及超过 100 MB 的文件不计入源更改；它们也会被一并删除。",
+    "cleanup_workspaces": "工作区",
+    "closed_suffix": " · 已关闭",
+    "closed_tip": "其窗格已关闭。点击清除。",
+    "exited": "已退出",
+    "fold_tip": "点击折叠；右键打开操作菜单",
+    "fork_count": "{count} 个分叉",
+    "last_touched": "最后活跃 {date}",
+    "no_changes": "无更改",
+    "other_refs_count": "其他引用上有 {count} 个提交",
+    "other_refs_warning": "{count} 个提交仅存在于其他分支或引用上，保存 HEAD 不会保留它们；移除此工作区前请先将其带回源仓库。",
+    "save_count": "{count} 个提交待保存",
+    "unfold_tip": "点击展开；右键打开操作菜单",
+    "waiting_count": "{count} 个等待中",
+    "working_count": "{count} 个运行中",
+    "workspace_count": "{count} 个工作区"
   },
   "panel": {
     "nav": {
@@ -717,11 +743,28 @@
       "pinned": "已置顶",
       "unpinned": "已取消置顶"
     },
+    "fork": {
+      "from": "分叉自 {source}",
+      "unknown_source": "未收录的对话"
+    },
+    "rename": {
+      "blank_error": "请输入名称，或选择使用原名称。",
+      "btn": "重命名",
+      "done_title": "已重命名对话",
+      "note_local": "仅 Projects 显示此名称；{tool} 保留其原标题。",
+      "note_omp": "同时更新 OMP 中的标题。若会话正在另一个 OMP 进程中使用，需先关闭后才能重命名。",
+      "original_prefix": "原名称：{name}。",
+      "placeholder": "对话名称",
+      "reset_title": "已恢复原名称",
+      "title": "重命名对话",
+      "use_original": "使用原名称"
+    },
     "menu": {
       "resume": "恢复对话",
       "preview": "预览对话",
       "copy_resume_command": "复制恢复命令",
       "copy_chat_id": "复制对话 ID",
+      "rename_chat": "重命名…",
       "pin": "置顶",
       "unpin": "取消置顶",
       "move_to_project": "移动到项目…",

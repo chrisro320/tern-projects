@@ -28,6 +28,8 @@ impl Adapter for PiAdapter {
         let mut last_assistant = String::new();
         let mut body_parts: Vec<String> = Vec::new();
         let mut messages: i64 = 0;
+        let mut forked_from = None;
+        let mut forked_at = None;
 
         for line in content.lines() {
             if line.trim().is_empty() { continue; }
@@ -45,6 +47,8 @@ impl Adapter for PiAdapter {
             let rec_type = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
 
             if rec_type == "session" {
+                forked_from = super::omp::fork_parent(&v, path);
+                if forked_from.is_some() { forked_at = ts_ms; }
                 id = v.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 cwd = v.get("cwd").and_then(|v| v.as_str()).unwrap_or("").to_string();
             } else if rec_type == "session_info" {
@@ -109,7 +113,8 @@ impl Adapter for PiAdapter {
             cwd,
             branch: None,
             model,
-            created_ms: created_ms.unwrap_or(now_ms),
+            created_ms: forked_at.or(created_ms).unwrap_or(now_ms),
+            forked_from,
             updated_ms: upd,
             messages,
             first_user,

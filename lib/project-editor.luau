@@ -227,9 +227,9 @@ function editor.view(d: any, busy: boolean): any
 	if d.error then table.insert(body, c.banner("editor-error", "error", "warn", d.error)) end
 	local save_label = if d.id then i18n.t("editor.save_changes", "Save changes") else i18n.t("editor.create_project", "Create project")
 	local footer = c.footer({
-		c.button(i18n.t("common.cancel", "Cancel"), act("cancel"), {variant = "ghost", focused = f == "cancel", disabled = busy}),
-		c.grow(),
 		c.button(if busy then i18n.t("common.saving", "Saving…") else save_label, act("save"), {variant = "primary", focused = f == "save", disabled = busy or not editor.valid(d), title = if editor.valid(d) then (if tern.runtime.os == "macos" then "⌘⏎" else "Ctrl+Enter") else i18n.t("editor.save_disabled_title", "Add a name and at least one folder")}),
+	}, {
+		c.button(i18n.t("common.cancel", "Cancel"), act("cancel"), {variant = "ghost", focused = f == "cancel", disabled = busy}),
 	})
 	return ui.node("overlay", {key = "editor", modal = true, size = "md", head = if d.id then i18n.t("editor.edit_project", "Edit project") else i18n.t("editor.create_project", "Create project"), role = "tern-projects.dialog"}, {
 		ui.el("div", {key = "form", class = "tp-form"}, body),

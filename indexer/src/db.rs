@@ -38,6 +38,22 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
     if user_version != SCHEMA_VERSION {
         migrate(&mut conn)?;
     }
+    let forks: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_forks')",
+        [], |r| r.get(0),
+    )?;
+    if !forks {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_forks(uid TEXT PRIMARY KEY, parent_uid TEXT NOT NULL);
+             UPDATE sources SET version='' WHERE agent IN ('omp','pi','codex');",
+        )?;
+        tx.commit()?;
+    }
+    conn.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS session_forks_cleanup AFTER DELETE ON sessions
+         BEGIN DELETE FROM session_forks WHERE uid=OLD.uid; END;",
+    )?;
 
     Ok(conn)
 }
@@ -62,6 +78,7 @@ fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     tx.execute_batch(
         "
         DROP TABLE IF EXISTS sessions_fts;
+        DROP TABLE IF EXISTS session_forks;
         DROP TABLE IF EXISTS sessions;
         DROP TABLE IF EXISTS sources;
         CREATE TABLE sources(source TEXT NOT NULL, agent TEXT NOT NULL, version TEXT NOT NULL, host TEXT NOT NULL DEFAULT '', PRIMARY KEY(host,source));
@@ -127,6 +144,7 @@ pub struct UpsertData<'a> {
     pub resume_json: &'a str,
     pub body: &'a str,
     pub source_version: &'a str,
+    pub forked_from: Option<&'a str>,
 }
 
 pub fn upsert_session(conn: &Connection, d: &UpsertData<'_>) -> anyhow::Result<()> {
@@ -176,6 +194,14 @@ pub fn upsert_session(conn: &Connection, d: &UpsertData<'_>) -> anyhow::Result<(
          ON CONFLICT(host,source) DO UPDATE SET agent=excluded.agent, version=excluded.version",
         params![d.source, d.agent, d.source_version, d.host],
     )?;
+    match d.forked_from {
+        Some(parent) => conn.execute(
+            "INSERT INTO session_forks(uid,parent_uid) VALUES(?,?)
+             ON CONFLICT(uid) DO UPDATE SET parent_uid=excluded.parent_uid",
+            params![d.uid, parent],
+        )?,
+        None => conn.execute("DELETE FROM session_forks WHERE uid=?", [d.uid])?,
+    };
 
     Ok(())
 }

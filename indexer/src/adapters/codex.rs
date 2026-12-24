@@ -94,6 +94,7 @@ impl Adapter for CodexAdapter {
             return Ok(None);
         };
         let cwd = cwd_opt.unwrap_or_default();
+        let forked_from = rollout_path.as_deref().and_then(|rp| rollout_fork_parent(&home.join(rp)));
 
         // Try to read items from the history DB.
         let items = if let Some(hp) = &history_path {
@@ -160,6 +161,7 @@ impl Adapter for CodexAdapter {
 
         Ok(Some(Parsed {
             id: id.to_string(),
+            forked_from,
             title,
             cwd,
             branch: git_branch.filter(|s| !s.is_empty()),
@@ -297,6 +299,22 @@ fn rollout_parse_by_id(home: &Path, _id: &str) -> anyhow::Result<Option<Parsed>>
     Ok(None)
 }
 
+fn rollout_fork_parent(path: &Path) -> Option<String> {
+    use std::io::{BufRead, BufReader, Read};
+    let file = std::fs::File::open(path).ok()?;
+    for line in BufReader::new(file.take(1024 * 1024)).lines().take(4) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line.ok()?) else { continue };
+        if v["type"] == "session_meta" {
+            return meta_fork_parent(&v);
+        }
+    }
+    None
+}
+
+fn meta_fork_parent(meta: &serde_json::Value) -> Option<String> {
+    meta.pointer("/payload/forked_from_id")?.as_str().filter(|id| !id.is_empty()).map(str::to_owned)
+}
+
 fn parse_rollout_file(source_id: &str, path_str: &str) -> anyhow::Result<Option<Parsed>> {
     let path = Path::new(path_str);
     if !path.exists() {
@@ -363,11 +381,13 @@ fn parse_rollout_items_str(source_id: &str, content: &str, _path: &Path) -> anyh
     let mut body_parts: Vec<String> = Vec::new();
     let mut created_ms: Option<i64> = None;
     let mut updated_ms: Option<i64> = None;
+    let mut forked_from = None;
 
     for line in content.lines() {
         let v: serde_json::Value = match serde_json::from_str(line) { Ok(v) => v, Err(_) => continue };
         let rec_type = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         if rec_type == "session_meta" {
+            if forked_from.is_none() { forked_from = meta_fork_parent(&v); }
             if let Some(payload) = v.get("payload") {
                 if id.is_empty() {
                     id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -431,6 +451,7 @@ fn parse_rollout_items_str(source_id: &str, content: &str, _path: &Path) -> anyh
 
     Ok(Some(Parsed {
         id: id.clone(),
+        forked_from,
         title,
         cwd,
         branch: None,

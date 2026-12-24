@@ -220,6 +220,7 @@ fn unborn_source_counts_checkout_commits_but_corrupt_head_blocks_removal() {
     let committed = info();
     assert!(committed["error"].is_null(), "{committed}");
     assert_eq!(committed["commits"]["count"], 2);
+    assert_eq!(committed["commits"]["head_count"], 2);
     assert!(committed["commits"]["tip"].is_null());
     assert_eq!(committed["commits"]["titles"].as_array().unwrap().len(), 2);
     // Saving is deliberately a separate stage: it must never remove without another authorization.
@@ -258,6 +259,7 @@ fn unborn_checkout_counts_other_refs_and_blocks_unreadable_history() {
     assert!(orphan["error"].is_null(), "{orphan}");
     assert!(orphan["commits"]["head"].is_null());
     assert_eq!(orphan["commits"]["count"], 2);
+    assert_eq!(orphan["commits"]["head_count"], 0);
     let titles = orphan["commits"]["titles"].as_array().unwrap();
     assert_eq!(titles.len(), 2);
     assert!(titles.iter().any(|title| title.as_str().unwrap().ends_with("private second")));
@@ -294,6 +296,7 @@ fn save_before_remove_rejects_commits_on_another_branch() {
     let c = set_checkout(t.path(), &source, &checkout, true);
     let info = value(call(t.path(), json!({"action":"details","name":"parent","identity":c["identity"]})));
     assert_eq!(info["commits"]["count"], 1);
+    assert_eq!(info["commits"]["head_count"], 0);
     // The off-HEAD walk belongs to removal authorization, not to every details request.
     assert!(info["commits"]["off_head"].is_null(), "{info}");
     let save = call(t.path(), json!({"action":"save-before-remove","name":"parent","identity":c["identity"],
@@ -305,6 +308,37 @@ fn save_before_remove_rejects_commits_on_another_branch() {
     // Explicit Remove still accepts the complete, reviewed warning token.
     value(call(t.path(), json!({"action":"remove","name":"parent","identity":c["identity"],"expected":info["token"]})));
     assert!(fs::read_to_string(t.path().join("calls")).unwrap().contains("rm parent --json"));
+}
+#[test]
+fn tag_only_commits_stay_in_the_total_until_returned_to_the_source() {
+    let t = fixture();
+    let source = t.path().join("source");
+    let checkout = t.path().join("checkout");
+    init_repo(&source);
+    git(&source, &["commit", "--allow-empty", "-m", "base"]);
+    init_repo(&checkout);
+    git(&checkout, &["fetch", source.to_str().unwrap(), "main"]);
+    git(&checkout, &["reset", "--hard", "FETCH_HEAD"]);
+    let c = set_checkout(t.path(), &source, &checkout, true);
+    let info = || value(call(t.path(), json!({"action":"details","name":"parent","identity":c["identity"]})));
+    let clean = info();
+    assert_eq!(clean["commits"]["count"], 0);
+    git(&checkout, &["switch", "--detach"]);
+    git(&checkout, &["commit", "--allow-empty", "-m", "private work"]);
+    git(&checkout, &["tag", "kept"]);
+    git(&checkout, &["switch", "main"]);
+    let parked = info();
+    assert_eq!(parked["commits"]["count"], 1);
+    assert_eq!(parked["commits"]["head_count"], 0);
+    let stale = call(t.path(), json!({"action":"remove","name":"parent","identity":c["identity"],"expected":clean["token"]}));
+    assert!(!stale.status.success());
+    assert!(!fs::read_to_string(t.path().join("calls")).unwrap().contains("rm parent"));
+    git(&checkout, &["commit", "--allow-empty", "-m", "new head"]);
+    let mixed = info();
+    assert_eq!(mixed["commits"]["count"], 2);
+    assert_eq!(mixed["commits"]["head_count"], 1);
+    git(&source, &["fetch", checkout.to_str().unwrap(), "refs/tags/kept:refs/heads/landed"]);
+    assert_eq!(info()["commits"]["count"], 1);
 }
 #[test]
 fn preview_surfaces_history_errors_and_apply_refuses_them() {

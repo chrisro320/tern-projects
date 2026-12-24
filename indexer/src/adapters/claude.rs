@@ -200,6 +200,7 @@ impl Adapter for ClaudeAdapter {
             .as_millis() as i64;
 
         Ok(Some(Parsed {
+            forked_from: None,
             id: id.clone(),
             title: final_title,
             cwd,

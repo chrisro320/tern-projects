@@ -2,19 +2,19 @@
 use crate::{
     db, git,
     library::{self, Library},
-    model::{project_label, Assignment, SessionJson},
+    model::{project_label, Assignment, ForkedFrom, SessionJson},
 };
 use anyhow::{Context, Result};
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
 use serde_json::{json, Value};
 use std::path::Path;
 
-const COLUMNS:&str = "s.uid,s.agent,s.id,s.title,s.cwd,s.project_root,s.worktree_root,s.branch,s.model,s.created_ms,s.updated_ms,s.messages,s.last_assistant,s.resume";
+const COLUMNS:&str = "s.uid,s.agent,s.id,COALESCE(ct.title,s.title),s.cwd,s.project_root,s.worktree_root,s.branch,s.model,s.created_ms,s.updated_ms,s.messages,s.last_assistant,s.resume";
 const JOIN: &str = " LEFT JOIN library.chat_state cs ON cs.uid=s.uid ";
 // Ignored source folders hide chats everywhere, before counts and paging.
 const SHOWN: &str = "s.uid NOT IN (SELECT uid FROM temp.ignored_uids)";
 const VISIBLE: &str =
-    "cs.archived_ms IS NULL AND s.uid NOT IN (SELECT uid FROM temp.ignored_uids)";
+    "cs.archived_ms IS NULL AND s.uid NOT IN (SELECT uid FROM temp.ignored_uids) AND (s.host <> '' OR s.uid NOT IN (SELECT uid FROM temp.omp_hidden_agy_uids))";
 
 pub fn open(db_path: &Path) -> Result<(Connection, Library)> {
     let lib = Library::open(db_path)?;
@@ -27,6 +27,7 @@ pub fn open(db_path: &Path) -> Result<(Connection, Library)> {
     // and stay unfiltered; only SHOWN/VISIBLE consult this table.
     let mut ignores = lib.ignores()?;
     conn.execute_batch("CREATE TEMP TABLE ignored_uids(uid TEXT PRIMARY KEY);")?;
+    crate::omp_agy::sync_temp_exclusions(&conn)?;
     // Keep the exclusion set, counts and pages on one index snapshot even if
     // background indexing commits new chats while this response is assembled.
     conn.execute_batch("BEGIN DEFERRED;")?;
@@ -61,12 +62,18 @@ fn rows(conn: &Connection, sql: &str, values: &[SqlValue], home: &str) -> Result
                     Box::new(e),
                 )
             })?;
+            let forked_from = match r.get(21)? {
+                Some(uid) => Some(ForkedFrom { uid, title: r.get(22)?, created_ms: r.get(23)? }),
+                None => None,
+            };
             Ok(SessionJson {
                 uid: r.get(0)?,
                 host: r.get(19)?,
                 agent: r.get(1)?,
                 id: r.get(2)?,
                 title: r.get(3)?,
+                original_title: r.get(20)?,
+                forked_from,
                 cwd: r.get(4)?,
                 project_label: project_label(&root, home),
                 project_root: root,
@@ -91,7 +98,15 @@ fn rows(conn: &Connection, sql: &str, values: &[SqlValue], home: &str) -> Result
     Ok(rows)
 }
 fn select(snippet: &str) -> String {
-    format!("SELECT {COLUMNS},{snippet},cs.pinned_ms,cs.archived_ms,COALESCE(cs.assignment,'automatic'),cs.project_id,s.host FROM sessions s")
+    format!("SELECT {COLUMNS},{snippet},cs.pinned_ms,cs.archived_ms,COALESCE(cs.assignment,'automatic'),cs.project_id,s.host,
+        CASE WHEN ct.title IS NOT NULL THEN s.title ELSE NULLIF(ot.title,s.title) END,
+        sf.parent_uid,COALESCE(pct.title,ps.title),ps.created_ms
+        FROM sessions s
+        LEFT JOIN library.chat_titles ct ON ct.uid=s.uid
+        LEFT JOIN library.omp_original_titles ot ON ot.uid=s.uid
+        LEFT JOIN session_forks sf ON sf.uid=s.uid
+        LEFT JOIN sessions ps ON ps.uid=sf.parent_uid AND ps.host=s.host AND ps.uid NOT IN (SELECT uid FROM temp.ignored_uids)
+        LEFT JOIN library.chat_titles pct ON pct.uid=ps.uid")
 }
 fn page(limit: i64, offset: i64) -> Result<()> {
     anyhow::ensure!(
@@ -117,6 +132,23 @@ fn members(conn: &Connection, lib: &Library, project_id: &str) -> Result<()> {
     }
     Ok(())
 }
+fn renamed_hits(conn: &Connection, tokens: &[String]) -> Result<bool> {
+    conn.execute_batch("CREATE TEMP TABLE renamed_hits(uid TEXT PRIMARY KEY);")?;
+    let words: Vec<_> = tokens.iter().map(|w| w.to_lowercase()).collect();
+    let mut stmt = conn.prepare("SELECT uid,title FROM library.chat_titles")?;
+    let mut insert = conn.prepare("INSERT INTO temp.renamed_hits(uid) VALUES(?)")?;
+    let mut records = stmt.query([])?;
+    let mut found = false;
+    while let Some(r) = records.next()? {
+        let title = r.get::<_, String>(1)?.to_lowercase();
+        if words.iter().all(|w| title.contains(w)) {
+            insert.execute([r.get::<_, String>(0)?])?;
+            found = true;
+        }
+    }
+    Ok(found)
+}
+
 pub struct Query<'a> {
     pub text: &'a str,
     pub scope: &'a str,
@@ -175,10 +207,29 @@ pub fn query(db_path: &Path, home: &str, q: Query<'_>) -> Result<Value> {
     let mut joins = JOIN.to_owned();
     let mut conditions = vec![VISIBLE.to_owned()];
     let mut values: Vec<SqlValue> = vec![];
-    if !fts.is_empty() {
+    let mut snippet = "NULL";
+    let mut order = "s.updated_ms DESC,s.uid";
+    if !fts.is_empty() && renamed_hits(&conn, &tokens)? {
+        conn.execute(
+            "CREATE TEMP TABLE hits AS SELECT rowid,snippet(sessions_fts,1,char(1),char(2),'…',12) AS snippet,
+             bm25(sessions_fts,10.0,1.0) AS score FROM sessions_fts WHERE sessions_fts MATCH ?",
+            [&fts],
+        )?;
+        conn.execute_batch("CREATE UNIQUE INDEX temp.hits_rowid ON hits(rowid);")?;
+        joins.push_str(" LEFT JOIN temp.hits f ON f.rowid=s.rowid LEFT JOIN temp.renamed_hits rh ON rh.uid=s.uid ");
+        conditions.push("(f.rowid IS NOT NULL OR rh.uid IS NOT NULL)".into());
+        snippet = "f.snippet";
+        if q.sort == "relevance" {
+            order = "rh.uid IS NOT NULL DESC,f.score,s.updated_ms DESC,s.uid";
+        }
+    } else if !fts.is_empty() {
         joins.push_str(" JOIN sessions_fts f ON f.rowid=s.rowid ");
         conditions.push("sessions_fts MATCH ?".into());
-        values.push(fts.clone().into());
+        values.push(fts.into());
+        snippet = "snippet(sessions_fts,1,char(1),char(2),'…',12)";
+        if q.sort == "relevance" {
+            order = "bm25(sessions_fts,10.0,1.0),s.updated_ms DESC,s.uid";
+        }
     }
     if q.scope != "all" {
         conditions.push("s.host=''".into());
@@ -196,16 +247,6 @@ pub fn query(db_path: &Path, home: &str, q: Query<'_>) -> Result<Value> {
         params_from_iter(&values),
         |r| r.get(0),
     )?;
-    let snippet = if fts.is_empty() {
-        "NULL"
-    } else {
-        "snippet(sessions_fts,1,char(1),char(2),'…',12)"
-    };
-    let order = if q.sort == "relevance" && !fts.is_empty() {
-        "bm25(sessions_fts,10.0,1.0),s.updated_ms DESC,s.uid"
-    } else {
-        "s.updated_ms DESC,s.uid"
-    };
     values.push(q.limit.into());
     values.push(q.offset.into());
     let sessions = rows(
@@ -265,7 +306,7 @@ fn projection(
     let recent_roots = recent_cwd.map(|cwd| scope_roots("workspace", cwd, home).1);
     let recents: Vec<_> = sessions
         .iter()
-        .filter(|s| recent_roots.as_ref().is_none_or(|roots| s.host.is_empty() && roots.contains(&s.worktree_root)))
+        .filter(|s| (s.agent != "agy" || s.messages > 0) && recent_roots.as_ref().is_none_or(|roots| s.host.is_empty() && roots.contains(&s.worktree_root)))
         .take(recent as usize)
         .collect();
     let pinned = rows(

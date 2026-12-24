@@ -72,6 +72,8 @@ where
     let mut last_assistant = String::new();
     let mut body_parts: Vec<String> = Vec::new();
     let mut messages: i64 = 0;
+    let mut forked_from = None;
+    let mut forked_at = None;
 
     for line in content.lines() {
         if line.trim().is_empty() { continue; }
@@ -90,6 +92,8 @@ where
         let rec_type = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
 
         if rec_type == "session" {
+            forked_from = fork_parent(&v, path);
+            if forked_from.is_some() { forked_at = ts_ms; }
             id = v.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
             cwd = v.get("cwd").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if let Some(t) = v.get("title").and_then(|v| v.as_str()) {
@@ -169,7 +173,8 @@ where
         cwd,
         branch: None,
         model,
-        created_ms: created_ms.unwrap_or(now_ms),
+        created_ms: forked_at.or(created_ms).unwrap_or(now_ms),
+        forked_from,
         updated_ms: upd,
         messages,
         first_user,
@@ -177,6 +182,41 @@ where
         body,
         resume,
     }))
+}
+
+pub fn fork_parent(header: &serde_json::Value, child: &Path) -> Option<String> {
+    let parent = header.get("parentSession")?.as_str()?.trim();
+    if parent.is_empty() {
+        return None;
+    }
+    if !parent.contains(['/', '\\']) && !parent.ends_with(".jsonl") {
+        return Some(parent.to_owned());
+    }
+    let root = child.parent()?.parent()?;
+    let path = Path::new(parent);
+    if path.extension().is_some_and(|ext| ext == "jsonl") && path.starts_with(root) {
+        if let Ok(file) = crate::delete::safe_path(root, path, false) {
+            if let Some(id) = header_id(&file) {
+                return Some(id);
+            }
+        }
+    }
+    let name = parent.rsplit(['/', '\\']).next()?;
+    let stem = name.strip_suffix(".jsonl").unwrap_or(name);
+    let id = stem.rsplit_once('_').map_or(stem, |(_, id)| id);
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+pub fn header_id(path: &Path) -> Option<String> {
+    use std::io::{BufRead, BufReader, Read};
+    let file = std::fs::File::open(path).ok()?;
+    for line in BufReader::new(file.take(65536)).lines().take(8) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line.ok()?) else { continue };
+        if v["type"] == "session" {
+            return v["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+        }
+    }
+    None
 }
 
 fn get_ts(v: &serde_json::Value) -> Option<i64> {

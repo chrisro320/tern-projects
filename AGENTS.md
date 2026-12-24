@@ -28,6 +28,7 @@ python3 scripts/test_recents.py                        # Requires Luau CLI 0.745
 python3 scripts/test_follow_cwd.py                   # Requires Luau CLI 0.745; panel folder follows the tab's terminal, no window
 luau scripts/test_open_chats.luau                    # Requires Luau CLI 0.745; Open chats terminal fallback, no window
 python3 scripts/test_sidebar.py                      # Requires Luau CLI 0.745; per-tab sidebar panels, saved left/right side, no moves or resizes on tab switch
+python3 scripts/test_input_keys.py                   # Requires Luau CLI 0.745; Ctrl+V/C/X clipboard flags, native caret edit events, no window
 python3 scripts/test-workspaces.py                     # Optional tab, launch, dialogs and mutation guards
 python3 scripts/test-workspace-agents.py               # Lazy native Tern agent tracking
 actionlint                                           # Requires actionlint 1.7.12
@@ -49,7 +50,7 @@ tern plugin reload                                   # Reload plugin in running 
 | --- | --- |
 | `host.luau` | Host process: start update checks, register the panel, manage shared state. |
 | `window.luau` | Window process: shortcuts, native settings, toggles, and the `tern-projects://launch`, `follow`, `live` and `focus` routes. |
-| `lib/sidebar.luau` | Window-only: omnipresent sidebar — keeps the Projects panel pinned to the saved left or right edge in each tab, remembers open state, side and width, ⇧⌘B toggle. |
+| `lib/sidebar.luau` | Window-only: omnipresent sidebar — one Projects panel per tab, never moves the shown panel (no bounce-back), remembers saved left/right side for new panels, open state and width, ⇧⌘B toggle. |
 | `lib/sidebar-view.luau` | Pure row helpers: live agent state/elapsed, PR chips and tones, host badges. |
 | `lib/live-agents.luau` | Window-only: publishes Tern agent state (working, needs input, unseen done/failed) to Projects panels. |
 | `blocks/panel.luau`, `styles.css` | Sidebar home (Working, Pinned, Projects, Recents with PR chips and host badges), optional Workspaces, Search, Settings (GitHub PRs, Remote hosts). |
@@ -57,7 +58,7 @@ tern plugin reload                                   # Reload plugin in running 
 | `lib/updates.luau` | Host-only update checks, consent-gated installation, recovery. |
 | `lib/chat-launch.luau`, `lib/resume.luau` | Origin-targeted host tab/split launches and ACP resume command selection. |
 | `lib/follow-cwd.luau` | Window-only: per-tab last focused terminal/agent, pushes its folder to the tab's panels; `follow?` route for Refresh. |
-| `lib/workspaces.luau`, `lib/workspace-agents.luau`, `indexer/src/workspaces.rs` | Optional OVNFS view, lazy window agent bridge, guarded checkout operations. |
+| `lib/workspaces.luau`, `lib/workspace-agents.luau`, `indexer/src/workspaces.rs` | Optional OVNFS view with foldable groups and per-group Clean up, lazy window agent bridge with closed-agent result pruning, guarded checkout operations. |
 | `lib/input.luau`, `lib/textfield.luau` | Shortcuts, UTF-16 native edits, UTF-8 text fields. |
 | `lib/ui.luau`, `lib/picker.luau`, `lib/project-editor.luau`, `lib/fmt.luau`, `lib/i18n.luau` | Shared widgets, selection sheets, project drafts/directory browser, formatting, localization wrapper. |
 | `locales/` | Native Tern `tern.i18n` message catalogs (`en.json`, `zh-Hans.json`) including localized manifest metadata. |
@@ -67,6 +68,8 @@ tern plugin reload                                   # Reload plugin in running 
 | `indexer/src/harnesses.rs`, `indexer/src/adapters/`, `indexer/src/delete*.rs` | Verified harness discovery/launch, session parsing, fail-closed source deletion. |
 | `indexer/src/prs.rs` | `gh` discovery and per-repo pull request state, cached in `<data>/prs-cache.json`. |
 | `indexer/src/remote.rs` | SSH/rsync mirror of remote chat stores, host-tagged indexing, remote resume wrapper. |
+| `indexer/src/omp_agy.rs` | Incremental `responseId` cache mapping OMP session transcripts to AGY ACP conversation IDs so OMP-owned AGY trajectories are not indexed twice. |
+| `scripts/rename-omp-session.mjs` | Bun bridge calling OMP's `SessionManager.renameSessionTitle` (lease-protected) for Projects OMP chat renames; never edits session JSONL directly. |
 | `indexer/tests/` | Real-binary integration tests. |
 | `scripts/build.sh`, `scripts/check-luau.py`, `.github/workflows/ci.yml` | Release build, Luau compilation, CI checks. |
 | `scripts/test-workspaces.py`, `scripts/test-workspace-agents.py` | Optional-tab, workspace launch/safety, and lazy native-agent regressions. |

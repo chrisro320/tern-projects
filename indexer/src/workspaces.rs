@@ -279,6 +279,10 @@ fn commits(c: &Value) -> Result<Value> {
     // stash and other retained refs can also own commits that removal would destroy.
     let exclusions = source_exclusions(source, path)?;
     let count = unreturned(path, &exclusions)?;
+    let head_count = if count == 0 || head.is_none() { 0 } else {
+        git_stdin(path, &["rev-list", "--count", "HEAD", "--stdin"], &excluded_input(&exclusions, None))?.parse::<u64>()?
+    };
+    ensure!(head_count <= count, "Workspace history changed while counting commits; refresh");
     let titles = if count > 0 {
         git_stdin(path, &["log", "-25", "--format=%h %s", "--all", "--stdin"], &excluded_input(&exclusions, None))?
             .lines().map(str::to_owned).collect::<Vec<_>>()
@@ -286,7 +290,7 @@ fn commits(c: &Value) -> Result<Value> {
     let refs = if head.is_none() && count > 0 {
         git(path, &["for-each-ref", "--format=%(refname)"])?.lines().map(str::to_owned).collect::<Vec<_>>()
     } else { Vec::new() };
-    Ok(json!({"count":count, "tip":tip, "head":head, "titles":titles, "refs":refs}))
+    Ok(json!({"count":count, "head_count":head_count, "tip":tip, "head":head, "titles":titles, "refs":refs}))
 }
 // Saving HEAD as one branch preserves only its ancestry, so this extra history walk runs
 // when removal is authorized, not on the panel's periodic details request.

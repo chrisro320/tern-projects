@@ -241,10 +241,10 @@ end
 -- Host-generated commands must execute only on the originating local window.
 tern.route.link(function(link: any, cx: SessionContext)
 	local route, q = string.match(link.url, "^tern%-projects://([a-z]+)%?(.*)$")
-	if route ~= "launch" and route ~= "shortcuts" and route ~= "keyboard" and route ~= "keyconfig" then return nil end
+	if route ~= "launch" and route ~= "shortcuts" and route ~= "keyboard" and route ~= "keyconfig" and route ~= "paste" then return nil end
 	if link.pane == nil then return { handled = true } end
 	local origin = find_pane(cx, link.pane)
-	if route == "shortcuts" or route == "keyboard" or route == "keyconfig" then
+	if route == "shortcuts" or route == "keyboard" or route == "keyconfig" or route == "paste" then
 		if origin == nil or origin.block ~= KIND or cx.session:focused() ~= link.pane then
 			return { handled = true }
 		end
@@ -252,6 +252,8 @@ tern.route.link(function(link: any, cx: SessionContext)
 			publish_shortcuts(cx, link.pane)
 		elseif route == "keyconfig" then
 			cx:command("open_config")
+		elseif route == "paste" then
+			cx:action("paste")
 		else
 			cx:command("preferences")
 			cx:toast("info", i18n.t("window.toast.shortcuts_title", "Customize Projects shortcuts"), i18n.t("window.toast.shortcuts_body", "Choose Keyboard and search for {name}.", { name = i18n.t("manifest.name", "Projects") }))

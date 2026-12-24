@@ -115,6 +115,7 @@ impl Adapter for OpenCodeAdapter {
         cap_body(&mut body, 1_000_000);
 
         Ok(Some(Parsed {
+            forked_from: None,
             id: id.to_string(),
             title,
             cwd,

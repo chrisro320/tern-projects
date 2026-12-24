@@ -443,7 +443,7 @@ local function ensure_panel(cx: any, tab: number, mode: string?, cwd: string?, b
 	local pane = by_tab[tab]
 	if pane ~= nil then
 		local at_side = side_info(cx, tab, pane)
-		if at_side ~= side then
+		if tab ~= shown_tab(cx) and at_side ~= side then
 			local target = edge_leaf(layout.root, side, pane)
 			if target == nil then return pane end
 			if cx.layout:move(pane, target, side, { focus = false }) then

@@ -529,8 +529,16 @@ tabs[1].root = {split = "right", id = s1, ratio = 0.4, [1] = {pane = 50}, [2] = 
 sync_cols(tabs[1])
 hooks.split_resized({tab = 1, split = s2, ratio = 0.5}, cx)
 settle_all()
-check(on_side(tabs[1].root, mid_p, "right"), "a panel dropped away from the outer edge returns to saved right, not left")
-check(saved_state().side == "right", "an inner drop does not flip the saved side")
+local mid_moves = 0
+for _, m in ipairs(moves) do if m.pane == mid_p then mid_moves += 1 end end
+check(mid_moves == 0 and tabs[1].root[2].id == s2 and tabs[1].root[2][1].pane == mid_p, "a shown panel dropped away from the outer edge stays exactly where placed (no move, no resize)")
+check(near(tabs[1].root[2].ratio, 0.5), "an inner-dropped shown panel's split ratio is untouched")
+check(saved_state().side == "right", "an inner drop keeps the last outer side remembered for future opens")
+check(run_timer(1200), "safety tick runs while panel is off outer edge")
+settle_all()
+local moves_of_mid_again = 0
+for _, m in ipairs(moves) do if m.pane == mid_p then moves_of_mid_again += 1 end end
+check(moves_of_mid_again == 0, "the periodic safety tick never moves a shown panel back to a side")
 
 user_move(panel_in(1), 50, "left")
 hooks.focus({pane = panel_in(1), tab = 1}, cx)
